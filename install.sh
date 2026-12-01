@@ -191,11 +191,13 @@ backup_settings_once() {
   fi
 }
 
-# hook_events <name> -> lines of "<Event>\t<matcher or ->\t<timeout or ->"
+# hook_events <name> -> lines of "<Event>\t<matcher or ->\t<timeout or ->[\t<onFailure or ->]"
 hook_events() {
   case "$1" in
     context-meter)     printf 'UserPromptSubmit\t-\t-\n' ;;
-    destructive-guard) printf 'PreToolUse\tBash\t-\n' ;;
+    # The guard decides within 20 s itself; "onFailure": "block" makes a timed-out or
+    # crashed guard block the call (Claude Code >= 2.1.295; older builds ignore it).
+    destructive-guard) printf 'PreToolUse\tBash|PowerShell\t60\tblock\n' ;;
     ops-guard)         printf 'PreToolUse\tBash|Read|Write|Edit|MultiEdit|NotebookEdit\t-\n' ;;
     journal)           printf 'PostToolUse\tEdit|Write|MultiEdit|NotebookEdit|Bash\t-\nPostToolUseFailure\tBash\t-\n' ;;
     stop-gate)         printf 'Stop\t-\t300\n' ;;
@@ -205,11 +207,14 @@ hook_events() {
 hook_snippet() {  # manual instructions when the merge cannot be done safely
   local name="$1" ev matcher to
   echo "To enable the ${name//-/ } manually, add this to ${SETTINGS_FILE}:" >&2
-  while IFS=$'\t' read -r ev matcher to; do
+  while IFS=$'\t' read -r ev matcher to _onf; do
     if [ "${matcher}" = "-" ]; then
       echo "  \"hooks\": { \"${ev}\": [ { \"hooks\": [ { \"type\": \"command\", \"command\": \"${HOOKS_DIR}/${name}.sh\" } ] } ] }" >&2
     else
-      echo "  \"hooks\": { \"${ev}\": [ { \"matcher\": \"${matcher}\", \"hooks\": [ { \"type\": \"command\", \"command\": \"${HOOKS_DIR}/${name}.sh\" } ] } ] }" >&2
+      local extra=""
+      [ "${to}" != "-" ] && extra="${extra}, \"timeout\": ${to}"
+      [ -n "${_onf}" ] && [ "${_onf}" != "-" ] && extra="${extra}, \"onFailure\": \"${_onf}\""
+      echo "  \"hooks\": { \"${ev}\": [ { \"matcher\": \"${matcher}\", \"hooks\": [ { \"type\": \"command\", \"command\": \"${HOOKS_DIR}/${name}.sh\"${extra} } ] } ] }" >&2
     fi
   done < <(hook_events "${name}")
 }
@@ -231,23 +236,27 @@ install_hook() {
   fi
   touch "${SETTINGS_FILE}"
   [ -s "${SETTINGS_FILE}" ] || printf '{}\n' > "${SETTINGS_FILE}"
-  while IFS=$'\t' read -r ev matcher to; do
-    # Already registered under the SAME matcher: nothing to do. Registered under an
-    # older matcher (an upgrade, e.g. ops-guard's former "Bash|Read"): our entry is
-    # taken out of its group and re-added once below, never duplicated.
-    if jq -e --arg c "${dst}" --arg e "${ev}" --arg m "${matcher}" '
-          [ .hooks[$e][]? | select(any(.hooks[]?; .command == $c)) | (.matcher // "-") ]
-          | length > 0 and all(. == $m)' "${SETTINGS_FILE}" >/dev/null 2>&1; then
+  while IFS=$'\t' read -r ev matcher to onf; do
+    onf="${onf:--}"
+    # Already registered with the SAME matcher, timeout and onFailure: nothing to do.
+    # Registered differently (an upgrade: ops-guard's former "Bash|Read", a guard entry
+    # without its timeout or "onFailure"): our entry is taken out of its group and
+    # re-added once below, never duplicated.
+    if jq -e --arg c "${dst}" --arg e "${ev}" --arg m "${matcher}" --arg t "${to}" --arg o "${onf}" '
+          [ .hooks[$e][]? | . as $g | .hooks[]? | select(.command == $c)
+            | {m: ($g.matcher // "-"), t: (.timeout // null), o: (.onFailure // null)} ]
+          | length > 0 and all(.m == $m and ($t == "-" or .t == ($t|tonumber)) and ($o == "-" or .o == $o))' "${SETTINGS_FILE}" >/dev/null 2>&1; then
       continue
     fi
     tmp="$(mktemp)"
-    if jq --arg c "${dst}" --arg e "${ev}" --arg m "${matcher}" --arg t "${to}" '
+    if jq --arg c "${dst}" --arg e "${ev}" --arg m "${matcher}" --arg t "${to}" --arg o "${onf}" '
           .hooks = (.hooks // {})
           | .hooks[$e] = ((.hooks[$e] // [])
               | map(if (.hooks? | type) == "array" then .hooks |= map(select(.command != $c)) else . end)
               | map(select((.hooks? | type) != "array" or (.hooks | length) > 0)))
           | .hooks[$e] += [ ( (if $m == "-" then {} else {matcher: $m} end)
-                + { hooks: [ ({type: "command", command: $c} + (if $t == "-" then {} else {timeout: ($t|tonumber)} end)) ] } ) ]
+                + { hooks: [ ({type: "command", command: $c} + (if $t == "-" then {} else {timeout: ($t|tonumber)} end)
+                              + (if $o == "-" then {} else {onFailure: $o} end)) ] } ) ]
         ' "${SETTINGS_FILE}" > "${tmp}" 2>/dev/null && jq empty "${tmp}" 2>/dev/null; then
       backup_settings_once
       cat "${tmp}" > "${SETTINGS_FILE}"; changed=1
@@ -529,6 +538,9 @@ done
 # touched; a plain install never adds a hook.
 if [ "${WITH_WORKFLOW}" -eq 0 ] && [ "${REMOVE_WORKFLOW}" -eq 0 ] && [ -f "${HOOKS_DIR}/ops-guard.sh" ] \
    && grep -q 'ops-guard.sh' "${SETTINGS_FILE}" 2>/dev/null; then install_hook ops-guard; fi
+# Same for destructive-guard (former "Bash" -> "Bash|PowerShell").
+if [ "${WITH_GUARD}" -eq 0 ] && [ "${REMOVE_GUARD}" -eq 0 ] && [ -f "${HOOKS_DIR}/destructive-guard.sh" ] \
+   && grep -q 'destructive-guard.sh' "${SETTINGS_FILE}" 2>/dev/null; then install_hook destructive-guard; fi
 
 # 1e. If top model is opus, rewrite the INSTALLED oracle.md only (repo copy untouched).
 INSTALLED_ORACLE="${AGENTS_DIR}/oracle.md"

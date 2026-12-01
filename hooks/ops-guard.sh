@@ -40,6 +40,40 @@ SECRET_RE='(^|/)(\.env(\.[A-Za-z0-9_-]+)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.pem|
 SAFE_ENV_RE='\.env\.(example|sample|template|dist|defaults)$'
 # Windows paths (C:\Users\a\.env) are matched in forward-slash form.
 is_secret_path() { local p="${1//"${H_BSLASH}"//}"; printf '%s' "$p" | grep -Eq "${SECRET_RE}" && ! printf '%s' "$p" | grep -Eq "${SAFE_ENV_RE}"; }
+# Is a script/target/script-name a deploy/release/migration? The name is split into tokens at
+# - _ . : / \ and at camelCase and letter/digit boundaries (deployProd, deploy2), then compared
+# case-insensitively as whole tokens: deploy (also deployment redeploy predeploy postdeploy),
+# release, publish, prod, production, migrate. A deploy/release token is documentation or a
+# dry run only when EVERY token after it is harmless (notes docs check plan test lint dry
+# [run] …, or a script extension): deploy-notes-and-ship still asks.
+is_deploy_name() {
+  local n="$1" out="" c p="" i j toks=()
+  for ((i=0; i<${#n}; i++)); do
+    c="${n:i:1}"
+    case "${c}" in -|_|.|:|/|"${H_BSLASH}"|' ') out+=" "; p=""; continue ;; esac
+    if [[ ${p} =~ [a-z] && ${c} =~ [A-Z] ]] || [[ ${p} =~ [A-Za-z] && ${c} =~ [0-9] ]] || [[ ${p} =~ [0-9] && ${c} =~ [A-Za-z] ]]; then out+=" "; fi
+    out+="${c}"; p="${c}"
+  done
+  out="${out,,}"; read -ra toks <<<"${out}"
+  # a trailing script extension is part of the file name, not a word of it
+  if [ "${#toks[@]}" -gt 1 ]; then case "${toks[${#toks[@]}-1]}" in sh|bash|zsh|py|js|mjs|cjs|ts|rb|ps1|cmd|bat) unset "toks[${#toks[@]}-1]" ;; esac; fi
+  for ((i=0; i<${#toks[@]}; i++)); do
+    case "${toks[i]}" in
+      deploy|deployment|redeploy|predeploy|postdeploy|release)
+        [ "$((i+1))" -lt "${#toks[@]}" ] || return 0   # nothing after it: the name itself
+        for ((j=i+1; j<${#toks[@]}; j++)); do
+          case "${toks[j]}" in
+            notes|note|docs|doc|changelog|log|check|dry|dryrun|plan|preview|test|tests|lint) ;;
+            run) [ "${toks[j-1]}" = dry ] || return 0 ;;
+            *) return 0 ;;
+          esac
+        done ;;
+      publish|prod|production|migrate) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 
 if [ "${H_TOOL}" = "Read" ]; then
   f="$(h_get '.tool_input.file_path')"; f="${f//"${H_BSLASH}"//}"
@@ -125,7 +159,7 @@ while IFS= read -r seg; do
   fi
   a="${2:-}"; a="${a//[${H_QUOTES}]/}"; b="${3:-}"; b="${b//[${H_QUOTES}]/}"; rest=" $* "
   case "${q}" in ./*|/*|*.sh)
-    case "${w}" in *deploy*|*release*|*publish*|*prod*|*migrate*) ask "\`${w}\` looks like a deploy/release/migration script." ;; esac ;;
+    is_deploy_name "${w}" && ask "\`${w}\` looks like a deploy/release/migration script." ;;
   esac
   case "${w}" in
     terraform|tofu|pulumi)   case "${rest}" in *" apply "*|*" destroy "*|*" up "*|*" import "*) ask "\`${w} ${a}\` changes real infrastructure." ;; esac ;;
@@ -139,11 +173,11 @@ while IFS= read -r seg; do
     npm|pnpm|yarn|bun)
       [ "${a}" = "publish" ] && ask "publishing a package is public and hard to undo."
       case "${a}" in run|run-script) s="${b}" ;; *) s="${a}" ;; esac
-      case "${s}" in *deploy*|*release*|*publish*|*prod*|*migrate*) [ "${a}" != "install" ] && [ "${a}" != "add" ] && ask "the \`${s}\` script looks like a deploy/release/migration." ;; esac ;;
+      if [ "${a}" != "install" ] && [ "${a}" != "add" ] && is_deploy_name "${s}"; then ask "the \`${s}\` script looks like a deploy/release/migration."; fi ;;
     cargo|gem|twine|poetry|flit|hatch|pod|mvn|gradle|gradlew)
                              case "${rest}" in *" publish "*|*" push "*|*" upload "*|*" release "*|*" deploy "*) ask "\`${w}\` is publishing an artifact." ;; esac ;;
     gh)                      case "${a} ${b}" in "release create"|"pr merge"|"repo delete"|"workflow run"|"secret set") ask "\`gh ${a} ${b}\` acts on the shared repository." ;; esac ;;
-    make|just|task)          case "${a}" in *deploy*|*release*|*publish*|*prod*|*migrate*) ask "the \`${a}\` target looks like a deploy/release/migration." ;; esac ;;
+    make|just|task)          is_deploy_name "${a}" && ask "the \`${a}\` target looks like a deploy/release/migration." ;;
     git)
       if [ "${a}" = "push" ]; then
         case "${rest}" in *" --force "*|*" -f "*|*" --force-with-lease"*|*" --mirror "*|*" --delete "*) ask "this push rewrites or deletes remote history." ;; esac
@@ -155,19 +189,53 @@ while IFS= read -r seg; do
         fi
       fi ;;
     prisma|drizzle-kit|alembic|flyway|liquibase|knex|sequelize|rails|rake|django-admin|manage.py)
-                             case "${rest}" in *" migrate reset"*|*" db push"*|*" migrate deploy"*|*" db:drop"*|*" db:reset"*|*" downgrade "*|*" flush "*|*" clean "*) ask "this is a destructive or production database migration." ;; esac ;;
+                             case "${rest}" in *" migrate reset"*|*" db push"*|*" migrate deploy"*|*" db:drop"*|*" db:reset"*|*" db:flush"*|*" db:clean"*|*" db:purge"*|*" downgrade "*) ask "this is a destructive or production database migration." ;;
+                               *" flush "*) case "${w}" in django-admin|manage.py) ask "\`flush\` empties the database." ;; esac ;;
+                               *" clean "*) [ "${w}" = flyway ] && ask "\`flyway clean\` drops every object in the schema." ;; esac ;;
+    python|python3|py)       # python manage.py flush (sqlflush only prints SQL)
+                             case "${a##*/}" in manage.py) [ "${b}" = flush ] && ask "\`manage.py flush\` empties the database." ;; esac ;;
     psql|mysql|sqlite3|mongosh|redis-cli|clickhouse-client|bq)
                              printf '%s' "${seg}" | grep -Eiq '(drop[[:space:]]+(table|database|schema)|truncate[[:space:]]|delete[[:space:]]+from[[:space:]]+[A-Za-z_."]+[[:space:]]*(;|"|'"'"'|$)|flushall|dropDatabase)' \
                                && ask "this database command destroys data." ;;
     printenv|env)            [ $# -eq 1 ] && ask "dumping the whole environment would print secrets into the conversation." ;;
-    cat|less|more|head|tail|grep|rg|cp|scp|rsync|base64|xxd|strings|source|.|curl|wget|nc|awk|sed|bat|open)
-      for arg in "$@"; do
+    cat|less|more|head|tail|grep|rg|egrep|fgrep|cp|scp|rsync|base64|xxd|strings|source|.|curl|wget|nc|awk|sed|bat|open)
+      # grep/rg/awk/sed: the first plain argument is the pattern/script, not a file (unless -e/--regexp gave it).
+      patskip=0; case "${w}" in grep|rg|egrep|fgrep|awk|sed) patskip=1 ;; esac
+      shift
+      while [ $# -gt 0 ]; do
+        arg="$1"; shift
+        if [ "${patskip}" = 1 ]; then
+          case "${arg}" in
+            -e|--regexp|--expression) patskip=0; [ $# -gt 0 ] && shift; continue ;;
+            --regexp=*|--expression=*) patskip=0; continue ;;
+            --file=*) patskip=0; arg="${arg#--file=}" ;;                                 # a pattern/script FILE is read: check it
+            --file) patskip=0; [ $# -gt 0 ] && { arg="$1"; shift; } || continue ;;
+            --files) patskip=0; continue ;;                                              # rg --files: every operand is a path
+            --*) continue ;;
+            -[A-Za-z]*)
+              # A cluster of short flags (-nf, -hf, -Ff, -f.env, -ne): the first e (pattern)
+              # or f (file) takes the rest of the word, or the next word, as its value.
+              cl="${arg#-}"; arg=""; i=0
+              while [ "${i}" -lt "${#cl}" ]; do
+                case "${cl:i:1}" in
+                  e) patskip=0; [ "${i}" -eq $((${#cl}-1)) ] && [ $# -gt 0 ] && shift; break ;;
+                  f) patskip=0; arg="${cl:i+1}"; [ -n "${arg}" ] || { [ $# -gt 0 ] && { arg="$1"; shift; }; }; break ;;
+                esac
+                i=$((i+1))
+              done
+              [ -n "${arg}" ] || continue ;;
+            -*) continue ;;
+            *) patskip=0; continue ;;
+          esac
+        fi
         arg="${arg%\"}"; arg="${arg#\"}"; arg="${arg%\'}"; arg="${arg#\'}"; case "${arg}" in *@*) arg="${arg##*@}" ;; esac
         is_secret_path "${arg}" && ask "\`${w} ${arg##*/}\` would expose credentials."
       done ;;
     bash|sh|zsh)
       t="${a}"
-      case "${t##*/}" in *deploy*|*release*|*publish*|*prod*|*migrate*) ask "\`${t##*/}\` looks like a deploy/release/migration script." ;; esac
+      # `bash -c ./release.sh` (unquoted): the word after the options is the command run.
+      case "${a}" in -*) t=""; for arg in "${@:2}"; do case "${arg}" in -*) ;; *) t="${arg//[${H_QUOTES}]/}"; break ;; esac; done ;; esac
+      is_deploy_name "${t##*/}" && ask "\`${t##*/}\` looks like a deploy/release/migration script."
       [ "${t##*/}" = harness ] && [ "${b}" = off ] && ask "turning the harness off disables its safety hooks."
       [ "${t##*/}" = harness ] && [ "${b}" = untrust-verify ] && ask "un-trusting the verify recipe changes what counts as 'verified'." ;;
     harness)                 [ "${a}" = off ] && ask "turning the harness off disables its safety hooks."

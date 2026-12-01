@@ -41,6 +41,24 @@
       [ "${H_EVENT}" = "PostToolUse" ] || exit 0
       f="$(h_get '(.tool_input.file_path // .tool_input.notebook_path)')"
       jq -cn --argjson t "${now}" --arg a "${H_AGENT}" --arg f "${f:0:300}" '{t:$t,k:"edit",a:$a,f:$f}' >>"${J}" 2>/dev/null
+      # Created-file ledger for destructive-guard: a file this session CREATED with the
+      # Write tool (tool_response.type == "create") may be deleted again while unchanged.
+      # A later Write/Edit/MultiEdit of a ledgered file refreshes its hash. No field, no
+      # record. Shell-created files are never ledgered.
+      L="${H_STATE}/created.jsonl"; rt=""
+      [ "${H_TOOL}" = Write ] && rt="$(h_get '.tool_response.type')"
+      case "${H_TOOL}" in Write|Edit|MultiEdit) ;; *) rt=skip ;; esac
+      # Credential-named files are never ledgered, in any letter case (pattern read from
+      # destructive-guard.sh, the only reader of the ledger; no guard, no ledger).
+      sre="$(sed -n "s/^SECRET_RE='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/destructive-guard.sh" 2>/dev/null)"
+      [ -n "${sre}" ] || rt=skip
+      lf="$(printf '%s' "${f//\\//}" | tr 'A-Z' 'a-z')"
+      if [ -n "${sre}" ] && { printf '%s' "${f//\\//}" | grep -Eq "${sre}" || printf '%s' "${lf}" | grep -Eq "${sre}"; }; then rt=skip; fi
+      if [ "${rt}" != skip ] && [ -n "${f}" ] && h_canon "${f}" "${H_CWD}" && [ -f "${HC_FS}" ]; then
+        if [ "${rt}" = create ] || { [ -s "${L}" ] && jq -eR --arg f "${HC_RES}" --arg s "${H_SID}" 'fromjson? | select(type == "object" and .f == $f and .sid == $s)' "${L}" >/dev/null 2>&1; }; then
+          jq -cn --arg f "${HC_RES}" --arg h "$(h_filehash "${HC_FS}")" --arg s "${H_SID}" '{f:$f,h:$h,sid:$s}' >>"${L}" 2>/dev/null
+        fi
+      fi
       ;;
   esac
 } 2>/dev/null

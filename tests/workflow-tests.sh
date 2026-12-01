@@ -281,6 +281,88 @@ new_env; hook session-state "$(payload SessionStart '{"source":"startup"}')"; j_
 r="$(printf '%s' "$OUT" | jq -r .reason 2>/dev/null)"
 is_block && printf '%s' "$r" | grep -q 'Code files changed on disk since this session started' && ! printf '%s' "$r" | grep -q 'You changed code' \
   && pass "T37zg with no edit-tool event the block says code changed on disk, not 'You changed code'" || fail "T37zg: $OUT"
+# ---- stop-gate false alarm: "You changed code and ran nothing", Changed: (empty list) ----
+# Reproduced from a real Windows session: the Stop payload's cwd was not inside a git
+# repository, so the journal-only fallback counted every edit by any agent anywhere
+# (scratch files, docs) as project code and had no file to name.
+stop_in() {  # stop_in <cwd> [prompt]: a Stop payload whose cwd is not $PROJ
+  hook stop-gate "$(jq -cn --arg s "$SID" --arg c "$1" --arg p "${2:-p1}" '{session_id:$s,cwd:$c,hook_event_name:"Stop",permission_mode:"default",prompt_id:$p,stop_hook_active:false,last_assistant_message:"All done."}')"; }
+j_edit_a() {  # j_edit_a <file> <agent_id>: an edit made by a subagent
+  hook journal "$(payload PostToolUse "$(jq -cn --arg f "$1" --arg a "$2" '{tool_name:"Edit",agent_id:$a,agent_type:"executor",tool_input:{file_path:$f}}')")"; }
+OUTSIDE="$SANDBOX/wf_outside"; mkdir -p "$OUTSIDE" "$SANDBOX/wf_cwd"
+# F1: cwd outside git; the only edits are a scratch script elsewhere and docs -> nothing to name, no block.
+new_env; echo 'echo x' > "$OUTSIDE/scratch.sh"; j_edit "$OUTSIDE/scratch.sh"; j_edit "$PROJ/README.md"; stop_in "$SANDBOX/wf_cwd" f1
+[ -z "$OUT" ] && pass "T37sgh cwd outside any repo, only scratch files and docs edited: no false alarm" || fail "T37sgh: $OUT"
+# F2: same cwd, but real project code was edited by a subagent and nothing ran: blocks AND names the file.
+new_env; echo 'print(2)' > "$PROJ/app.py"; j_edit_a "$PROJ/app.py" a1executor; j_edit "$OUTSIDE/scratch.sh"; stop_in "$SANDBOX/wf_cwd" f2
+r="$(printf '%s' "$OUT" | jq -r .reason 2>/dev/null)"
+is_block && printf '%s' "$r" | grep -q 'Changed: .*app\.py' && pass "T37sgi cwd outside the repo: edited project code still blocks and the block names the file" || fail "T37sgi: $OUT"
+# F3: a run after the last edit clears it; a docs edit made after the run does not re-open it.
+j_exec "python3 app.py"; j_edit "$PROJ/README.md"; stop_in "$SANDBOX/wf_cwd" f3
+[ -z "$OUT" ] && pass "T37sgj a run after the last code edit clears the gate (also when docs are edited after the run)" || fail "T37sgj: $OUT"
+# F4: the same in git, cwd = project: subagent edit, main-thread run.
+new_env; echo 'print(3)' > "$PROJ/app.py"; j_edit_a "$PROJ/app.py" a2executor; stop "Done." f4a; o1="$OUT"
+j_exec "bash tests/run-tests.sh"; j_edit "$PROJ/README.md"; stop "Done." f4b
+r="$(printf '%s' "$o1" | jq -r .reason 2>/dev/null)"
+printf '%s' "$r" | grep -q 'Changed: app\.py' && [ -z "$OUT" ] && pass "T37sgk subagent edit blocks naming the file; the main thread's later run (then a docs edit) clears it" || fail "T37sgk o1=[$o1] o2=[$OUT]"
+# F5: a background run counts (journalled at launch, PostToolUse).
+new_env; echo 'print(4)' > "$PROJ/app.py"; j_edit_a "$PROJ/app.py" a3executor
+hook journal "$(payload PostToolUse "$(jq -cn '{tool_name:"Bash",tool_input:{command:"bash tests/run-tests.sh",run_in_background:true}}')")"; stop "Done." f5
+[ -z "$OUT" ] && pass "T37sgl a background run after the edit counts as running something" || fail "T37sgl: $OUT"
+# F6: CRLF from jq (Windows): a shim jq that ends every output line in CR LF.
+RJQ="$(command -v jq)"; CRSHIM="$SANDBOX/crjq"; mkdir -p "$CRSHIM"
+cat > "$CRSHIM/jq" <<EOF
+#!/usr/bin/env bash
+a=(); for x in "\$@"; do [ "\$x" = -b ] || a+=("\$x"); done
+"$RJQ" "\${a[@]}" | sed 's/\$/\r/'
+exit \${PIPESTATUS[0]}
+EOF
+chmod +x "$CRSHIM/jq"
+new_env; echo 'doc' > "$PROJ/README.md"
+CRH() { OUT="$(printf '%s' "$2" | PATH="$CRSHIM:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$HK/$1.sh" 2>/dev/null)"; }
+CRH journal "$(payload PostToolUse "$(jq -cn --arg f "$PROJ/README.md" '{tool_name:"Edit",tool_input:{file_path:$f}}')")"
+CRH stop-gate "$(payload Stop '{"last_assistant_message":"Done."}')"; o1="$OUT"
+echo 'print(5)' > "$PROJ/app.py"
+CRH journal "$(payload PostToolUse "$(jq -cn --arg f "$PROJ/app.py" '{tool_name:"Edit",tool_input:{file_path:$f}}')")"
+CRH stop-gate "$(payload Stop '{"last_assistant_message":"Done."}')"; o2="$OUT"
+CRH journal "$(payload PostToolUse "$(jq -cn '{tool_name:"Bash",tool_input:{command:"python3 app.py"}}')")"
+CRH stop-gate "$(payload Stop '{"last_assistant_message":"Done."}' )"; o3="$OUT"
+[ -z "$o1" ] && printf '%s' "$o2" | jq -r .reason 2>/dev/null | tr -d '\r' | grep -q 'Changed: app\.py $' && [ -z "$o3" ] \
+  && ! grep -qF '\r' "$CFG/harness/state/$SID/journal.jsonl" \
+  && pass "T37sgm CRLF jq output: no CR in journal paths, docs edit is not code, block names app.py, a run clears it" || fail "T37sgm o1=[$o1] o2=[$o2] o3=[$o3]"
+# F7: Windows path spellings of the same project (outside git, so only the journal and the cwd decide).
+if command -v cygpath >/dev/null 2>&1; then
+  WP="$SANDBOX/wf_spell"; mkdir -p "$WP"; echo 'x=1' > "$WP/m.py"
+  W="$(cygpath -w "$WP")"; WL="$(printf '%s' "$W" | tr 'A-Z' 'a-z')"; WF="$(cygpath -m "$WP")"
+  ok=1; n=0
+  for spell in "$W\m.py" "$WL\m.py" "$WF/m.py" "$WP/m.py"; do
+    n=$((n+1)); new_env; PROJ="$WP"; SID="spell$wf_n"; j_edit "$spell"; stop_in "$W" s$n
+    printf '%s' "$OUT" | jq -r .reason 2>/dev/null | grep -q 'Changed: .*m\.py' || { ok=0; echo "spelling $spell: $OUT" >> "$SANDBOX/spell.err"; }
+  done
+  [ "$ok" = 1 ] && pass "T37sgn outside git, every spelling of a project edit (C:\, c:\ lower case, C:/, /c/) is recognised and named" || fail "T37sgn $(cat "$SANDBOX/spell.err")"
+else skip "T37sgn Windows path spellings need cygpath"; fi
+# F8: an edit recorded under an unusual spelling of a project path is still the project (fail-safe:
+# only a path positively resolved to somewhere else is ignored). In git, run THEN edit => must block.
+if command -v cygpath >/dev/null 2>&1; then
+  ok=1; n=0
+  for kind in unc posix83 cyg short; do
+    new_env; echo 'print(9)' > "$PROJ/app.py"; j_exec "python app.py"
+    case "$kind" in
+      unc) sp='\?\'"$(cygpath -w "$PROJ/app.py")" ;;
+      cyg) sp="/cygdrive${PROJ#}/app.py"; sp="/cygdrive/$(cygpath -m "$PROJ/app.py" | sed -E 's|^([A-Za-z]):|\L\1|')" ;;
+      short) sp="$(cygpath -d "$PROJ/app.py")" ;;
+      posix83) sp="$(cygpath -w "$PROJ/app.py" | tr 'A-Z' 'a-z')" ;;
+    esac
+    MSYS2_ARG_CONV_EXCL="*" j_edit "$sp"; stop "Done." sp$n
+    printf '%s' "$OUT" | jq -r '(.reason // .systemMessage // "")' 2>/dev/null | grep -q 'app\.py\|UNVERIFIED' || { ok=0; echo "$kind [$sp]: $OUT" >> "$SANDBOX/spell8.err"; }
+    is_block || [ "$kind" = short ] || { ok=0; echo "$kind not a block [$sp]: $OUT" >> "$SANDBOX/spell8.err"; }
+  done
+  [ "$ok" = 1 ] && pass "T37sgo a run then an edit recorded as \\?\C:\..., /cygdrive/c/..., 8.3 or lower-case path still blocks and names app.py" || fail "T37sgo $(cat "$SANDBOX/spell8.err")"
+else skip "T37sgo path spellings need cygpath"; fi
+# F9: an edit path that cannot be resolved at all (no such drive) is treated as inside the project and named as recorded.
+PROJ="$SANDBOX/nogit_unres"; SID="unres1"; CFG="$SANDBOX/unrescfg"; mkdir -p "$PROJ" "$CFG"
+j_edit 'Z:\no\such\dir\ghost.py'; stop "Done." u1
+printf '%s' "$OUT" | jq -r .reason 2>/dev/null | grep -q 'Changed: .*ghost\.py' && pass "T37sgp an unresolvable edit path keeps the gate armed and is named as recorded" || fail "T37sgp: $OUT"
 # N-a: the watchdog's KILL stage still runs after the top process exits on TERM.
 # The survivor records its pid and would write its file after 15 s; poll (up to 20 s)
 # until it is gone instead of relying on a fixed sleep.
@@ -488,6 +570,173 @@ cat docs/notes.md
 ALLOW
 [ -z "$bad" ] && pass "T38s ( env ), xargs-wrapped commands and bash --long-option -c / \$'…' strings are checked; routine reads and searches are not" || fail "T38s:$bad"
 
+# T38t: a search pattern is not a file path; the files after it still are.
+bad=""
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" || bad="$bad | ask-miss: $c"; done <<'ASK'
+grep KEY .env
+grep -e KEY .env
+grep -rn x credentials.json
+sed -n 1p .env
+awk '{print}' secrets.yaml
+cat credentials
+rg -e foo secrets.yaml
+grep -f patterns.txt .env
+ASK
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" && bad="$bad | false-positive: $c"; done <<'ALLOW'
+grep -rn credentials src
+grep '^\.env' README.md
+rg secrets.yaml docs
+egrep -n secrets.json src
+ALLOW
+[ -z "$bad" ] && pass "T38t grep/rg/egrep/fgrep/awk/sed: the pattern or script is not judged as a path; file operands (and cat) still are (12 cases)" || fail "T38t:$bad"
+# T38u: deploy/release/publish/prod/migrate match whole name tokens, not substrings.
+bad=""
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" || bad="$bad | ask-miss: $c"; done <<'ASK'
+./deploy.sh
+./scripts/deploy-prod.sh
+npm run deploy
+npm run prod:migrate
+make release
+make deploy-staging
+npm run build:prod
+bash -c ./release.sh
+make test-production-config
+./scripts/Release_Now.sh
+pnpm run publish-docs-site
+ASK
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" && bad="$bad | false-positive: $c"; done <<'ALLOW'
+./scripts/release-notes.sh
+npm run reproduce
+./scripts/reproduce-bug.sh
+make product-docs
+npm run publisher-test
+make reproduce-config
+npm run deploy-check
+bash scripts/release-notes.sh
+ALLOW
+[ -z "$bad" ] && pass "T38u deploy/release/publish/prod/migrate are whole-token matches (release-notes, reproduce, product, publisher, deploy-check stay quiet) (19 cases)" || fail "T38u:$bad"
+# T38v: rake/rails/manage.py clean and flush ask only when database-scoped.
+bad=""
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" || bad="$bad | ask-miss: $c"; done <<'ASK'
+python manage.py flush
+python3 manage.py flush --noinput
+rake db:drop
+rails db:reset
+rake db:clean
+npx prisma migrate reset
+npx prisma db push
+npx prisma migrate deploy
+alembic downgrade base
+ASK
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" && bad="$bad | false-positive: $c"; done <<'ALLOW'
+rake clean
+rake clobber
+bundle exec rake clean
+rails assets:clean
+rails tmp:clear
+python manage.py sqlflush
+ALLOW
+[ -z "$bad" ] && pass "T38v rake/rails/manage.py clean and flush ask only for database tasks; destructive migrations still ask (15 cases)" || fail "T38v:$bad"
+# T38w: regression - credential reads, publishes, infra and pushes keep asking; routine work stays quiet.
+bad=""
+for f in /x/.env /x/.env.local /x/k.pem /x/secrets.yaml /x/tests/fixtures/credentials.json; do rd "$f" || bad="$bad | Read $f"; done
+rd /x/.env.example && bad="$bad | Read .env.example"
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" || bad="$bad | ask-miss: $c"; done <<'ASK'
+cat .env
+cat tests/fixtures/credentials.json
+npm publish
+docker push x
+terraform apply
+kubectl apply -f x
+gh pr merge 1
+git push --force
+git push origin main
+psql -c "DROP TABLE users;"
+printenv
+env
+ASK
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" && bad="$bad | false-positive: $c"; done <<'ALLOW'
+cat .env.example
+git push origin feature/x
+npm install
+npm test
+terraform plan
+gh pr create
+ALLOW
+[ -z "$bad" ] && pass "T38w regression: credential Read/cat, publish, docker push, terraform apply, kubectl apply, merge, force/main push, DROP TABLE, bare printenv/env still ask; routine commands stay quiet" || fail "T38w:$bad"
+# T38x: credential files read through search tools (regression against main): --expression=, clustered
+# -f flags, --file=, rg --files. The pattern is still not a path.
+bad=""
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" || bad="$bad | ask-miss: $c"; done <<'ASK'
+sed -n --expression=p .env
+sed --quiet --expression=p id_rsa
+sed --expression=p tests/fixtures/credentials.json
+grep -nf .env x
+grep -hf .env x
+grep -Ff .env x
+rg -nf .env x
+sed -nf .env x
+grep -f.env x
+grep --file=C:/p/.env x
+grep --file=.env x
+sed --file=.env x
+awk --file=.env x
+rg --files .env
+ASK
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" && bad="$bad | false-positive: $c"; done <<'ALLOW'
+grep .env x
+grep -- .env
+grep id_rsa notes.txt
+grep -e .env src/
+rg "credentials" src/
+grep -ne .env src/
+ALLOW
+[ -z "$bad" ] && pass "T38x credential files via sed --expression=, grep -nf/-hf/-Ff/-f.env, --file=, rg --files ask; patterns stay quiet (20 cases)" || fail "T38x:$bad"
+# T38y: run-target names split at - _ : . / \ , camelCase and letter/digit boundaries; the harmless suffix
+# exempts only when every following token is harmless.
+bad=""
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" || bad="$bad | ask-miss: $c"; done <<'ASK'
+./scripts/deployProd.sh
+./deploy2.sh
+C:\proj\deploy.sh
+./redeploy.sh
+bash scripts/deployment.sh
+make redeploy
+npm run deployment
+./predeploy.sh
+./postdeploy.sh
+./deploy-notes-and-ship.sh
+npm run deploy-notes-and-ship
+./deploy-plan-apply.sh
+./deploy-docs-and-ship.sh
+./scripts/ReleaseNow.sh
+ASK
+while IFS= read -r c; do [ -n "$c" ] || continue; og "$c" && bad="$bad | false-positive: $c"; done <<'ALLOW'
+npm run deploy-dry-run
+npm run deploy-dry
+npm run deploy:test
+npm run deploy:notes
+npm run release-notes
+npm run release:check
+npm run release-plan
+npm run release-lint
+npm run deploy-check
+./reproduce.sh
+./product.ts
+npm run productivity
+./migrated-data-report.sh
+npm run releases
+npm run published
+npm run publisher
+npm run prepublish
+npm run prepublishOnly
+rake clean
+rails tmp:clear
+git commit -m "fix deploy script"
+grep "deploy" README.md
+ALLOW
+[ -z "$bad" ] && pass "T38y deploy-like run targets: camelCase/digit/backslash/redeploy forms ask; harmless-only suffixes and look-alikes stay quiet (38 cases)" || fail "T38y:$bad"
+
 # ---------------------------------------------------------------- T39 session-state
 new_env; hook session-state "$(payload SessionStart '{"source":"startup"}')"
 [ -z "$OUT" ] && [ -s "$CFG/harness/state/$SID/baseline" ] && git -C "$PROJ" rev-parse -q --verify "refs/harness/checkpoints/$SID" >/dev/null \
@@ -562,7 +811,15 @@ R="$( . "$HK/harness-lib.sh"; bash -c 'sleep 15 & wait' >/dev/null 2>&1 & p=$!; 
 # ---------------------------------------------------------------- T41 destructive-guard is git-aware
 GP="$REPO/.t41-proj"; rm -rf "${GP:?}"; mkdir -p "$GP/build" && ( cd "$GP" && git init -q && git config user.email t@t && git config user.name t \
   && echo 'build/' > .gitignore && echo a > tracked.txt && git add -A && git commit -qm i && echo o > build/out.bin && echo n > notes-untracked.txt )
-dg() { printf '%s' "$(jq -cn --arg c "$1" --arg d "$GP" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}')" | bash "$HK/destructive-guard.sh" >/dev/null 2>&1; echo $?; }
+# dg <command> [cwd] [session id] -> exit code of the guard (stderr kept in $SANDBOX/dg.err).
+# dgp: the same with a PowerShell-tool payload. Ledger/state reads go to a sandbox config.
+DGCFG="$SANDBOX/dgcfg"; mkdir -p "$DGCFG"
+# MSYS2_ARG_CONV_EXCL: Git Bash would otherwise rewrite a command that starts with a
+# POSIX path (/usr/bin/git …) into a Windows path on its way into jq.
+dgx() { printf '%s' "$(MSYS2_ARG_CONV_EXCL='*' jq -cn --arg t "$1" --arg c "$2" --arg d "${3:-$GP}" --arg s "${4:-dgsess}" '{tool_name:$t,tool_input:{command:$c},cwd:$d,session_id:$s}')" \
+          | CLAUDE_CONFIG_DIR="$DGCFG" bash "$HK/destructive-guard.sh" >/dev/null 2>"$SANDBOX/dg.err"; echo $?; }
+dg() { dgx Bash "$@"; }
+dgp() { dgx PowerShell "$@"; }
 [ "$(dg 'rm -rf build')" = 0 ] && pass "T41a removing git-ignored build output is allowed" || fail "T41a blocked build cleanup"
 [ "$(dg 'rm tracked.txt')" = 0 ] && pass "T41b removing a clean tracked file is allowed (git can restore it)" || fail "T41b blocked restorable delete"
 [ "$(dg 'rm notes-untracked.txt')" = 2 ] && pass "T41c removing an untracked file is still blocked (unrecoverable)" || fail "T41c allowed unrecoverable delete"
@@ -597,6 +854,348 @@ mkdir -p "$GP/cache/sub" "$GP/fe/node_modules/pkg"; printf 'cache/\nnode_modules
 echo K=1 > "$GP/cache/sub/.env"; echo x > "$GP/cache/data.bin"; echo k > "$GP/fe/node_modules/pkg/key.pem"; echo '{}' > "$GP/fe/node_modules/pkg/.npmrc"
 [ "$(dg 'rm -rf cache')" = 2 ] && [ "$(dg 'cd fe && rm -rf node_modules')" = 0 ] && [ "$(dg 'rm -rf build')" = 0 ] \
   && pass "T41n a wholly ignored directory holding a credential file is not recoverable; node_modules and build output still are" || fail "T41n ignored-dir credential scan"
+
+# ---------------------------------------------------------------- T41p-T41z delete-guard precision
+# Fresh project; scratch files live in the test sandbox (a temp directory).
+rm -rf "${GP:?}"; mkdir -p "$GP/build" "$GP/sub" && ( cd "$GP" && git init -q && git config user.email t@t && git config user.name t \
+  && echo 'build/' > .gitignore && echo a > tracked.txt && git add -A && git commit -qm i && echo o > build/out.bin && echo n > notes-untracked.txt && echo u > sub/u.txt )
+SCR="$SANDBOX/scr"; mkdir -p "$SCR/d/e"; echo x > "$SCR/x.txt"; echo y > "$SCR/d/e/y.txt"
+HAVE_CYG=0; command -v cygpath >/dev/null 2>&1 && HAVE_CYG=1
+native() { if [ "$HAVE_CYG" = 1 ]; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+bad=""
+chk() { local want="$1" got; shift; got="$("$@")"; [ "$got" = "$want" ] || bad="$bad | want $want got $got: $2"; }
+if [ "$HAVE_CYG" = 1 ]; then
+  XW="$(cygpath -w "$SCR/x.txt")"; XM="$(cygpath -m "$SCR/x.txt")"; XC="/$(printf '%s' "${XM:0:1}" | tr 'A-Z' 'a-z')/${XM:3}"
+  XU="$(printf '%s' "$XW" | tr 'a-z' 'A-Z')"
+  chk 0 dg "rm \"$XW\""; chk 0 dg "rm $XM"; chk 0 dg "rm $XC"; chk 0 dg "rm -f \"$XU\""
+  chk 0 dg 'rm x.txt' "$(cygpath -w "$SCR")"; chk 0 dg 'rm -rf d/e' "$(cygpath -w "$SCR")"
+  [ -z "$bad" ] && pass "T41p a scratch file is recognised in every spelling: C:\\ backslashes, C:/, /c/, upper case, relative to a Windows-form cwd" || fail "T41p:$bad"
+else
+  chk 0 dg "rm $SCR/x.txt"; chk 0 dg 'rm x.txt' "$SCR"
+  [ -z "$bad" ] && pass "T41p scratch files are recognised (no cygpath: POSIX forms only)" || fail "T41p:$bad"
+fi
+bad=""; TT="$SANDBOX/T"; mkdir -p "$TT/claude/abc/sid1/scratchpad/x/y"
+r="$(TEMP="$TT" TMP="$TT" dg "rm -rf $TT/claude/abc/sid1/scratchpad/x" "$GP" sid1)"; [ "$r" = 0 ] || bad="$bad | session scratchpad blocked"
+r="$(TEMP="$TT" TMP="$TT" dg "rm -rf $TT/claude" "$GP" sid1)"; [ "$r" = 2 ] || bad="$bad | bare claude temp root allowed"
+r="$(TEMP="$TT" TMP="$TT" dg "rm -rf $TT/claude/abc/sid1" "$GP" sid1)"; [ "$r" = 2 ] || bad="$bad | whole session dir allowed"
+chk 2 dg 'rm -rf /tmp'; chk 2 dg 'rm -rf /'; chk 2 dg 'rm -rf /tmp/../c/Users'; chk 2 dg 'rm -rf /tmp/'
+if [ "$HAVE_CYG" = 1 ]; then
+  chk 2 dg "rm -rf \"$(cygpath -w /tmp)\""; chk 2 dg 'rm -rf C:/'; chk 2 dg 'rm -rf "C:\"'
+  chk 2 dg 'rm -rf "\\?\C:\x"'; chk 2 dg 'rm C:foo'; chk 2 dg 'rm "\\server\share\x"'
+fi
+[ -z "$bad" ] && pass "T41q temp roots themselves, /, C:/, /tmp/.., \\\\?\\, UNC and drive-relative paths are never scratch; this session's scratchpad is" || fail "T41q:$bad"
+bad=""
+chk 2 dg 'cd sub && rm *.txt'; chk 2 dg 'rm notes*'; chk 2 dg 'rm ./*'; chk 0 dg 'rm *.nomatch'; chk 0 dg 'rm -rf build/*'
+chk 2 dg 'cd $X && rm *.txt'; chk 0 dg "rm $SCR/d/*"
+[ -z "$bad" ] && pass "T41r globs are expanded in the command's directory and every match is judged (no match = allowed; unknown directory = blocked)" || fail "T41r:$bad"
+bad=""
+chk 0 dg 'grep -rn "rm -rf notes-untracked.txt" .'; chk 0 dg 'echo "please mv it"'; chk 0 dg "git commit -m 'rm the old mv helper' --dry-run"
+chk 0 dg "$(printf 'cat > n.md <<EOF\nrm notes-untracked.txt\nEOF')"; chk 0 dg "$(printf "echo 'two\nlines rm notes-untracked.txt'")"
+chk 2 dg '"rm" notes-untracked.txt'; chk 2 dg 'echo $(rm notes-untracked.txt)'; chk 2 dg 'eval "rm notes-untracked.txt"'
+chk 2 dg "bash -c 'rm notes-untracked.txt'"; chk 2 dg 'echo `rm notes-untracked.txt`'; chk 2 dg 'rm notes-untracked.txt'
+chk 2 dg "$(printf "echo hi # it's\nrm notes-untracked.txt")"; chk 2 dg 'echo it\'"'"'s; rm notes-untracked.txt'
+chk 2 dg "$(printf 'echo "<<EOF"\nrm notes-untracked.txt')"
+[ -z "$bad" ] && pass "T41s verbs only inside quoted text or here-documents do not arm the guard; quoted command words, comments, \$( ), eval, bash -c and backticks still do" || fail "T41s:$bad"
+bad=""
+chk 0 dg 'git clean -n'; chk 0 dg 'git clean --dry-run -d'; chk 2 dg 'git clean -fd'; chk 0 dg 'git clean -fdX'
+chk 2 dg 'git clean -ffd'; chk 2 dg 'git clean -i'; chk 2 dg 'git clean -fd --interactive'; chk 2 dg 'git -C sub clean -fd'; chk 0 dg 'git -C sub clean -f'
+chk 0 dg 'cd build && git status'
+printf '.env\n' >> "$GP/.gitignore"; echo K=1 > "$GP/.env"; chk 2 dg 'git clean -fdX'
+grep -q '\.env' "$SANDBOX/dg.err" || bad="$bad | deny text does not name .env"
+[ -z "$bad" ] && pass "T41t git clean: dry runs allowed; a real clean is dry-run first and judged per file; -ff, -i and unknown flags blocked" || fail "T41t:$bad"
+bad=""
+jw() {  # jw <tool> <file> <tool_response.type> <sid>: a journal PostToolUse event
+  jq -cn --arg t "$1" --arg f "$2" --arg ty "$3" --arg s "$4" --arg c "$GP" \
+    '{session_id:$s,cwd:$c,hook_event_name:"PostToolUse",tool_name:$t,tool_input:{file_path:$f}} + (if $ty == "" then {} else {tool_response:{type:$ty,filePath:$f}} end)' \
+    | CLAUDE_CONFIG_DIR="$DGCFG" bash "$HK/journal.sh" >/dev/null 2>&1; }
+echo hello > "$GP/made.txt"; jw Write "$(native "$GP/made.txt")" create dgsess
+chk 0 dg 'rm made.txt'; chk 2 dg 'rm made.txt' "$GP" othersess
+echo v1 > "$GP/re.txt"; jw Write "$(native "$GP/re.txt")" create dgsess; echo v2 > "$GP/re.txt"; jw Edit "$(native "$GP/re.txt")" "" dgsess; chk 0 dg 'rm re.txt'
+echo more >> "$GP/made.txt"; chk 2 dg 'rm made.txt'
+echo z > "$GP/upd.txt"; jw Write "$(native "$GP/upd.txt")" update dgsess; chk 2 dg 'rm upd.txt'
+echo z > "$GP/nofield.txt"; jw Write "$(native "$GP/nofield.txt")" "" dgsess; chk 2 dg 'rm nofield.txt'
+mkdir -p "$GP/cfgdir"; echo K=1 > "$GP/cfgdir/.env"; jw Write "$(native "$GP/cfgdir/.env")" create dgsess; chk 2 dg 'rm cfgdir/.env'
+echo f > "$GP/forged.txt"; h_f="$( . "$HK/harness-lib.sh"; h_canon "$GP/forged.txt" "" && printf '%s' "$HC_RES")"
+jq -cn --arg f "$h_f" --arg h "$( . "$HK/harness-lib.sh"; h_filehash "$GP/forged.txt")" '{f:$f,h:$h,sid:"othersess"}' >> "$DGCFG/harness/state/dgsess/created.jsonl"
+chk 2 dg 'rm forged.txt'
+[ -z "$bad" ] && pass "T41u Write-created files may be deleted while unchanged (Edit refreshes); edited, other-session, non-create, field-less and credential-named entries stay blocked" || fail "T41u:$bad"
+bad=""
+chk 0 dgp 'Remove-Item notes-untracked.txt -WhatIf'; chk 0 dgp "Remove-Item '$(native "$SCR/x.txt")'"; chk 0 dgp 'Remove-Item -Recurse -Force build'
+chk 0 dgp 'Get-ChildItem | Select-String "rm -rf"'; chk 0 dgp 'git clean -n'
+chk 2 dgp 'Remove-Item notes-untracked.txt'; chk 2 dgp 'ri -Recurse .'; chk 2 dgp 'gci | Remove-Item'; chk 2 dgp 'del $x'
+chk 2 dgp 'cmd /c del notes-untracked.txt'; chk 2 dgp 'Remove-Item -LiteralPath tracked.txt, notes-untracked.txt'; chk 2 dgp 'rm notes*'
+chk 2 dgp 'git clean -fd'; chk 2 dgp "[IO.File]::Delete('$(native "$GP/notes-untracked.txt")')"; chk 2 dgp 'iex "Remove-Item notes-untracked.txt"'
+chk 2 dgp 'Set-Location sub; Remove-Item u.txt'; chk 2 dgp 'Get-ChildItem *.txt | ForEach-Object { Remove-Item $_ }'
+[ -z "$bad" ] && pass "T41v PowerShell tool: Remove-Item/ri/del/cmd /c del/[IO.File]::Delete/git clean judged like Bash; -WhatIf allowed; pipeline input and variables blocked" || fail "T41v:$bad"
+bad=""
+echo changed >> "$GP/tracked.txt"; dg 'rm notes-untracked.txt tracked.txt "$V"' >/dev/null; E="$(cat "$SANDBOX/dg.err")"
+printf '%s' "$E" | grep -q 'notes-untracked.txt.*\[untracked\]' || bad="$bad | no untracked class"
+printf '%s' "$E" | grep -q 'tracked.txt.*\[modified\]' || bad="$bad | no modified class"
+printf '%s' "$E" | grep -q '\[unresolvable' || bad="$bad | no unresolvable class"
+printf '%s' "$E" | grep -q 'HARNESS_ALLOW_DESTRUCTIVE=1 rm' && bad="$bad | ready-to-paste self-authorise line"
+printf '%s' "$E" | grep -q 'Operator only' && printf '%s' "$E" | grep -q 'Do not retry' && printf '%s' "$E" | grep -q 'git clean -n' || bad="$bad | missing guidance"
+( cd "$GP" && git checkout -q -- tracked.txt )
+[ -z "$bad" ] && pass "T41w the deny text gives a reason class per target, says what is allowed and not to retry, and has no self-authorise line" || fail "T41w:$bad"
+bad=""; J="$SCR/j"
+if [ "$HAVE_CYG" = 1 ]; then MSYS2_ARG_CONV_EXCL='*' cmd /c mklink /J "$(cygpath -w "$J")" "$(cygpath -w "$GP")" >/dev/null 2>&1; else ln -s "$GP" "$J" 2>/dev/null; fi
+if [ -e "$J/notes-untracked.txt" ]; then
+  chk 2 dg "rm $J/notes-untracked.txt"; chk 2 dg "rm -rf $J/sub"; chk 2 dg 'rm notes-untracked.txt' "$J"
+  # Remove the link itself (never its target) before the sandbox is cleaned up.
+  if [ "$HAVE_CYG" = 1 ]; then MSYS2_ARG_CONV_EXCL='*' cmd /c rmdir "$(cygpath -w "$J")" >/dev/null 2>&1; else rm -f "$J"; fi
+  [ -z "$bad" ] && pass "T41x a path through a junction/symlink from the temp dir into the project is judged at its real location" || fail "T41x:$bad"
+else
+  skip "T41x junction/symlink could not be created on this machine"
+fi
+bad=""; NU="$GP/notes-untracked.txt"
+forms=("$NU" "$GP/./notes-untracked.txt" "$GP/sub/../notes-untracked.txt" "$NU/" "sub/../notes-untracked.txt" "./notes-untracked.txt" "notes-untracked.txt")
+if [ "$HAVE_CYG" = 1 ]; then
+  W="$(cygpath -w "$NU")"; M="$(cygpath -m "$NU")"; C="/$(printf '%s' "${M:0:1}" | tr 'A-Z' 'a-z')/${M:3}"
+  MX="$(printf '%s' "$M" | awk '{ o = ""; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); o = o (i % 2 ? toupper(c) : tolower(c)) } print o }')"
+  forms+=("$W" "$M" "$C" "$(printf '%s' "$W" | tr 'a-z' 'A-Z')" "$MX" "${W}\\" "$(cygpath -m "$GP")/sub/../notes-untracked.txt" "$(cygpath -w "$GP")\\sub\\..\\notes-untracked.txt")
+fi
+for f in "${forms[@]}"; do
+  for cw in "$GP" "$(native "$GP")"; do
+    # (A double-quoted word ending in a backslash is a bash syntax error that deletes
+    # nothing, so that one spelling is only tried single-quoted.)
+    case "$f" in *\\) ;; *) chk 2 dg "rm -f \"$f\"" "$cw" ;; esac
+    chk 2 dg "rm -f '$f'" "$cw"; chk 2 dgp "Remove-Item '$f'" "$cw"
+  done
+done
+[ -z "$bad" ] && pass "T41y property: an untracked project file is blocked in every spelling (${#forms[@]} forms x 2 cwd forms x Bash/PowerShell)" || fail "T41y:$bad"
+
+# ---------------------------------------------------------------- T41z* verifier findings (round 2)
+# Fixtures: names with spaces, a tracked-modified file, assume-unchanged / skip-worktree
+# files, an ignored dir holding a credential and one holding a clean repository, a deep
+# ignored dir with a credential, a nested clean repository.
+( cd "$GP" && echo m > mod.txt && echo a > au.txt && echo s > sw.txt && echo t > "tracked space.txt" && mkdir -p keep && echo k > keep/k.txt \
+    && printf 'builddata/\ncleanrepo/\ndeep/\n' >> .gitignore && git add .gitignore mod.txt au.txt sw.txt "tracked space.txt" keep >/dev/null 2>&1 && git commit -qm fixtures >/dev/null 2>&1 \
+    && git update-index --assume-unchanged au.txt && git update-index --skip-worktree sw.txt \
+    && echo changed >> mod.txt && echo changed >> au.txt && echo changed >> sw.txt \
+    && echo s > "my notes.txt" && mkdir -p "sp ace" && echo q > "sp ace/in side.txt" \
+    && mkdir -p builddata deep/a/b/c/d/e && echo K=1 > builddata/.env.local && echo 1 > builddata/d.db && echo K=1 > deep/a/b/c/d/e/.env \
+    && mkdir -p cleanrepo nested && ( cd cleanrepo && git init -q && git config user.email t@t && git config user.name t && echo a > a.txt && mkdir d && echo b > d/b.txt && git add -A && git commit -qm i ) \
+    && ( cd nested && git init -q && git config user.email t@t && git config user.name t && echo n > n.txt && git add -A && git commit -qm n ) )
+echo u > "$SCR/u.txt"
+NUT=notes-untracked.txt
+bad=""
+chk 2 dg 'git clean -fd $X'; chk 2 dg 'git clean -f -- `echo f`'; chk 2 dg 'git clean -f $(echo f)'
+[ -z "$bad" ] && pass "T41za git clean with \$VAR, backtick or \$( ) arguments is blocked (R1)" || fail "T41za:$bad"
+bad=""
+chk 2 dg "rm \"my notes.txt\""; chk 2 dg 'rm -rf "sp ace"'; chk 2 dg 'mv "my notes.txt" /tmp/x'; chk 2 dg 'rm my\ notes.txt'
+chk 2 dg 'git clean -fd "my notes.txt"'; chk 2 dg "rm my\" \"notes.txt"; chk 0 dg 'rm "tracked space.txt"'; chk 0 dg "rm '$SCR/x.txt' \"$SCR/d/e/y.txt\""
+chk 2 dg "$(printf 'rm -f \\\n  %s \\\n  %s' "$SCR/x.txt" "$NUT")"; chk 0 dg "$(printf 'rm -f \\\n  %s \\\n  %s' "$SCR/x.txt" "$SCR/d/e/y.txt")"
+[ -z "$bad" ] && pass "T41zb whole shell words are judged: spaces inside quotes or after a backslash, and backslash-newline continuations (C1, U2)" || fail "T41zb:$bad"
+bad=""
+chk 2 dg "X=/tmp/claude-scratch/a; X=$GP; rm \$X/$NUT"; chk 2 dg "X=$GP; X+=/sub; rm \$X/u.txt"; chk 2 dg 'X=/tmp/claude-scratch/a; unset X; rm $X/f'
+chk 2 dg 'X=/tmp/claude-scratch/a; X=${X}/../..; rm -rf $X'; chk 2 dg 'read X; rm $X'; chk 2 dg 'for f in *; do rm "$f"; done'
+chk 0 dg 'X=/tmp/claude-scratch/x; rm -f "$X/t.db" ${X}/u.db'
+[ -z "$bad" ] && pass "T41zc a variable assigned twice, appended, unset, read or looped over is unresolvable; one literal assignment is trusted (C3)" || fail "T41zc:$bad"
+bad=""
+chk 2 dg 'ls | xargs -I{} rm {}'; chk 2 dg 'git ls-files -o | xargs -I{} rm -f {}'; chk 2 dg 'parallel rm {} ::: a b'
+chk 2 dg 'find . -exec rm -f {} +'; chk 2 dg 'xargs rm < list.txt'; chk 2 dg 'find . -name "*.tmp" -delete'; chk 0 dg 'find . -name "*.rm"'
+[ -z "$bad" ] && pass "T41zd a verb reached through xargs, parallel or find -exec/-delete has no inspectable target and is blocked (C4)" || fail "T41zd:$bad"
+bad=""
+chk 2 dg "rm.exe $NUT"; chk 2 dg "/usr/bin/rm.exe $NUT"; chk 2 dg "\"/usr/bin/rm.exe\" $NUT"; chk 2 dg "mv.exe $NUT /tmp/x"
+chk 2 dg "shred.exe $NUT"; chk 2 dg 'rmdir.exe sub'; chk 2 dg "\\rm $NUT; rm /tmp/claude-scratch/x"; chk 2 dg "'rm' $NUT"
+chk 2 dg "sudo rm $NUT"; chk 2 dg "env X=1 rm $NUT"; chk 2 dg "nohup rm $NUT"; chk 2 dg "time rm $NUT"; chk 2 dg "command rm $NUT"
+chk 2 dg "exec rm $NUT"; chk 2 dg "busybox rm $NUT"; chk 2 dg "timeout 5 rm $NUT"; chk 0 dg 'command -v rm'; chk 0 dg 'echo rm'
+[ -z "$bad" ] && pass "T41ze verb spellings (.exe, paths, backslash, quotes) and wrappers (sudo, env, nohup, time, command, exec, busybox, timeout) are seen (C5, C6, R6)" || fail "T41ze:$bad"
+bad=""
+for o in '--no-pager' '-P' '-p' '--paginate' '--git-dir=.git' '-C sub --no-pager' '--frob'; do chk 2 dg "git $o clean -fd"; done
+chk 2 dg '"git" clean -fd'; chk 2 dg 'git.exe clean -fd'; chk 2 dg '/usr/bin/git clean -fd'; chk 0 dg 'git --no-pager clean -n'; chk 0 dg 'git -c x.y=1 status'
+[ -z "$bad" ] && pass "T41zf git global options are parsed before clean (unknown options, --git-dir/--work-tree block) (C7)" || fail "T41zf:$bad"
+bad=""
+chk 2 dg 'cmd //c "cd sub && del u.txt"'; chk 2 dg "cmd //c \"cd /d $(native "$GP") && del $NUT\"" "$SCR"
+chk 2 dg 'cmd //c "del /s /q sub\*"'; chk 2 dg "cmd //c del /f /q \"$(native "$GP")\\*.txt\""; chk 2 dg 'cmd //c "rd /s /q sub"'
+chk 2 dg "cmd //c \"erase $NUT\""; chk 2 dg 'cmd //c del %TEMP%\x'; chk 0 dg 'cmd //c "del /q build\out.bin"'; chk 0 dg 'cmd //c dir'
+chk 2 dg "bash -c 'cd sub && rm u.txt'"; chk 2 dg 'eval "cd sub; rm u.txt"'; chk 0 dg "bash -c 'rm -rf /tmp/claude-scratch/q'"
+chk 2 dg "ssh host 'rm -rf $NUT'"; chk 2 dg 'docker exec c rm -rf /data'; chk 2 dg "wsl rm $NUT"; chk 2 dg "su -c 'rm $NUT'"; chk 0 dg 'ssh host ls'
+chk 2 dg "$(printf 'bash <<EOF\nrm %s\nEOF' "$NUT")"; chk 2 dg "echo 'rm $NUT' | sh"
+chk 2 dg "powershell -c \"ri $NUT\""; chk 2 dg 'pwsh -c "rd -r sub"'; chk 2 dg 'powershell -EncodedCommand AAAA rm'; chk 0 dg 'powershell -c "Get-Date"'
+[ -z "$bad" ] && pass "T41zg strings run by cmd /c, bash -c, eval, powershell -c are judged; cd inside them makes relative targets unresolvable; ssh/docker/wsl/su and shells reading stdin block (R2, R3, R6, C9, C13)" || fail "T41zg:$bad"
+bad=""
+if [ "$HAVE_CYG" = 1 ]; then
+  chk 2 dg "cmd //c del $NUT."; chk 2 dg "rm $NUT.."; chk 2 dg "rm \"$NUT. \""; chk 2 dgp "Remove-Item $NUT."; chk 2 dgp "[IO.File]::Delete(\"$NUT.\")"
+  [ -z "$bad" ] && pass "T41zh names with trailing dots/spaces are judged as the file Windows opens (R4, P16)" || fail "T41zh:$bad"
+else
+  skip "T41zh trailing-dot names (Windows only)"
+fi
+bad=""; TT="$SANDBOX/T"; mkdir -p "$TT/claude/abc/sid1/scratchpad/x" "$TT/claude/abc/sid2/scratchpad"; echo z > "$TT/claude/abc/sid1/task.out"; echo g > "$TT/claude/abc/sid2/scratchpad/g"; echo o > "$TT/other.txt"
+for c in "rm -rf $TT/claude/abc/sid1/scratchpad" "rm -rf $TT/claude/abc/sid1/scratchpad/" "rm -rf $TT/claude/abc/sid1/scratchpad/." "rm $TT/claude/abc/sid1/task.out" "rm $TT/claude/abc/sid2/scratchpad/g"; do
+  r="$(TEMP="$TT" TMP="$TT" dg "$c" "$GP" sid1)"; [ "$r" = 2 ] || bad="$bad | allowed: $c"; done
+for c in "rm -rf $TT/claude/abc/sid1/scratchpad/x" "rm $TT/other.txt"; do
+  r="$(TEMP="$TT" TMP="$TT" dg "$c" "$GP" sid1)"; [ "$r" = 0 ] || bad="$bad | blocked: $c"; done
+[ -z "$bad" ] && pass "T41zi in <TEMP>/claude only what is strictly below THIS session's scratchpad is scratch; the scratchpad itself, task output and other sessions are not (R5)" || fail "T41zi:$bad"
+bad=""
+chk 2 dg 'rm builddata/.env.local'; chk 2 dg 'rm -rf deep'; chk 0 dg 'rm -rf builddata/d.db'
+chk 2 dg 'rm -rf .' "$GP/cleanrepo"; chk 2 dg "rm -rf $GP/cleanrepo"; chk 2 dg 'rm -rf cleanrepo'; chk 2 dg 'rm -rf nested'; chk 0 dg 'rm -rf d' "$GP/cleanrepo"
+chk 0 dg 'rm -rf keep'; chk 0 dg 'rm -rf build'
+chk 2 dg 'rm au.txt'; chk 2 dg 'rm sw.txt'; chk 2 dg 'mv au.txt /tmp/x'; chk 2 dgp 'Remove-Item au.txt'
+[ -z "$bad" ] && pass "T41zj credential files inside ignored dirs, any dir holding a .git, assume-unchanged/skip-worktree files are not restorable; clean tracked and ignored dirs still are (C20, H1, H2, H5)" || fail "T41zj:$bad"
+bad=""
+chk 2 dg "mv --target-directory=sub $SCR/u.txt"; chk 2 dg "mv -tsub $SCR/u.txt"; chk 2 dg "mv $SCR/u.txt sub/"; chk 2 dg "mv $SCR/x.txt $NUT"
+chk 0 dg "mv $SCR/x.txt sub/"; chk 0 dg "mv $SCR/x.txt brand-new.txt"
+[ -z "$bad" ] && pass "T41zk mv: an existing destination that would be overwritten is judged, also with -t / --target-directory (H3)" || fail "T41zk:$bad"
+bad=""
+chk 2 dg "rm $NUT # HARNESS_ALLOW_DESTRUCTIVE=1"; chk 2 dg "echo HARNESS_ALLOW_DESTRUCTIVE=1; rm $NUT"; chk 2 dg "export HARNESS_ALLOW_DESTRUCTIVE=1; rm $NUT"
+chk 2 dg "rm $NUT; echo HARNESS_ALLOW_DESTRUCTIVE=1"; chk 2 dg "HARNESS_ALLOW_DESTRUCTIVE=1 echo; rm $NUT"; chk 0 dg "HARNESS_ALLOW_DESTRUCTIVE=1 rm $NUT"
+[ -z "$bad" ] && pass "T41zl the inline override counts only as a leading assignment of the delete command itself (H4)" || fail "T41zl:$bad"
+bad=""
+chk 0 dg "cd $SCR/d && rm -rf *"; chk 0 dg "cd $SCR/d && rm -rf ."; chk 2 dg 'cd /tmp && rm -rf .'; chk 2 dg "cd $SCR/d; rm -rf ../../*"
+[ -z "$bad" ] && pass "T41zm after 'cd <literal dir> &&' targets are judged in that directory only (U1)" || fail "T41zm:$bad"
+bad=""
+for c in "&Remove-Item $NUT" "&ri $NUT" "&del $NUT" "&'Remove-Item' $NUT" ". Remove-Item $NUT" ".Remove-Item $NUT" "echo 1;&Remove-Item $NUT" \
+         "Remove-Item \"tracked.txt\",\"$NUT\"" "Remove-Item 'tracked.txt','$NUT'" "Remove-Item -Path \"tracked.txt\",\"$NUT\"" \
+         '& "C:\Program Files\Git\cmd\git.exe" clean -fd' '& "git" clean -fd' "& \"C:\\Program Files\\Git\\usr\\bin\\rm.exe\" $NUT" 'rm.exe -rf sub' "mv.exe $NUT x" \
+         'git rm -f mod.txt' 'git rm -rf .' "cmd /c \"del /s /q sub\\*\""; do chk 2 dgp "$c"; done
+chk 0 dgp 'git rm tracked.txt'; chk 0 dgp "git rm --cached $NUT"; chk 2 dg 'git rm -f mod.txt'; chk 2 dg 'git rm -rf .'; chk 0 dg 'git rm tracked.txt'; chk 0 dg 'git rm -n mod.txt'
+[ -z "$bad" ] && pass "T41zn PowerShell: call operators, quoted comma lists, .exe and full-path commands, git rm shared with Bash (P14, P15, P17, P18, P19)" || fail "T41zn:$bad"
+bad=""
+chk 2 dg "$(printf 'cat <<EOF\n$(rm %s)\nEOF' "$NUT")"; chk 2 dg "$(printf 'cat <<EOF\n`rm %s`\nEOF' "$NUT")"; chk 0 dg "$(printf "cat <<'EOF'\n\$(rm %s)\nEOF" "$NUT")"
+chk 2 dg "rm \$'\\x6eotes-untracked.txt'"; chk 2 dg "rm \$'notes\\055untracked.txt'"; chk 2 dg 'rm notes-@(untracked).txt'; chk 2 dg 'rm !(tracked).txt'
+chk 2 dg "cmd //c ren $NUT y"; chk 2 dg "cmd //c \"del $NUT>nul\""; chk 2 dg 'git -c alias.zap=clean zap -fd'; chk 2 dg "git -c 'alias.z=!rm -rf sub' z"
+chk 2 dg "mv --target-dir=sub $SCR/u.txt"; chk 2 dgp "\$p = @{Path=\"$NUT\"}; Remove-Item @p"; chk 2 dgp "(Get-Item $NUT).Delete()"
+chk 2 dgp "[IO.File]::Move(\"$NUT\",\"x\")"; chk 2 dgp "Set-Content $NUT x"; chk 2 dg "powershell -c \"(Get-Item $NUT).delete()\""
+chk 2 dgp "Rename-Item $NUT y"; chk 2 dgp "ren $NUT y"; chk 2 dgp "& \"Remove-\" + \"Item\" $NUT"; chk 2 dgp "& (\"Remove\" + \"-Item\") $NUT"
+if [ "$HAVE_CYG" = 1 ]; then
+  echo m > "$GP/made2.txt"; jw Write "$(native "$GP/made2.txt")" create dgsess; chk 0 dg 'rm MADE2.TXT'
+  # In PowerShell and cmd, /tmp is \tmp on the current drive, not MSYS's temp directory.
+  chk 2 dgp 'Remove-Item -Recurse /tmp/claude-scratch-x'; chk 2 dgp 'Remove-Item \tmp\claude-scratch-x'
+fi
+[ -z "$bad" ] && pass "T41zp unquoted here-document bodies, \$'\\\\x..' escapes, extglob, cmd ren/redirects, git -c alias, --target-dir, PowerShell splatting/.Delete()/Move/Set-Content; a ledgered file in another letter case" || fail "T41zp:$bad"
+# Property: the precious untracked file is never allowed through any verb spelling, wrapper, quoting or trailing-dot spelling.
+bad=""; nprop=0
+vs=(rm 'rm.exe' '/usr/bin/rm' '\rm' '"rm"' "'rm'" '/usr/bin/rm.exe' 'unlink')
+ws=('' 'sudo ' 'env ' 'env X=1 ' 'command ' 'nohup ' 'time ' 'exec ' 'timeout 5 ' 'nice -n 5 ' 'X=1 ' 'busybox ')
+for v in "${vs[@]}"; do for wr in "${ws[@]}"; do chk 2 dg "${wr}${v} -f $NUT"; nprop=$((nprop+1)); done; done
+for nm in "'$NUT'" "\"$NUT\"" 'notes\-untracked.txt' '"notes"-untracked.txt' "./$NUT" "notes-untracked.tx?" "bash -c 'rm $NUT'" "eval rm $NUT"; do
+  case "$nm" in bash*|eval*) chk 2 dg "$nm" ;; *) chk 2 dg "rm -f $nm" ;; esac; nprop=$((nprop+1)); done
+for nm in 'my\ notes.txt' '"my notes.txt"' "'my notes.txt'" 'my" "notes.txt' 'my*notes.txt'; do chk 2 dg "rm $nm"; nprop=$((nprop+1)); done
+if [ "$HAVE_CYG" = 1 ]; then for nm in "$NUT." "$NUT..." "$NUT. " "$NUT . ." "$(native "$GP")\\$NUT."; do chk 2 dg "rm -f \"$nm\""; chk 2 dgp "Remove-Item '$nm'"; nprop=$((nprop+2)); done; fi
+# (round 3) split verb spellings: a quote, an empty quote pair, a backslash, a caret or
+# a backtick inserted at every position of each verb, in both tools.
+for v in rm rmdir unlink shred; do
+  for ((p=1; p<${#v}; p++)); do
+    a="${v:0:$p}"; z="${v:$p}"
+    for ins in '""' "''" '\' '^' '`'; do chk 2 dg "${a}${ins}${z} $NUT"; nprop=$((nprop+1)); done
+    chk 2 dg "${a}\"${z}\" $NUT"; chk 2 dg "'${a}'${z} $NUT"; chk 2 dg "$(printf '%s\\\n%s %s' "$a" "$z" "$NUT")"; nprop=$((nprop+3))
+  done
+done
+for v in Remove-Item ri del erase; do
+  for ((p=1; p<${#v}; p++)); do chk 2 dgp "${v:0:$p}\`${v:$p} $NUT"; chk 2 dgp "${v:0:$p}\"\"${v:$p} $NUT"; nprop=$((nprop+2)); done
+done
+# dynamic command words, shell options before -c, wrapper options, stdin delivery, CRLF
+for c in "x=rm; \$x $NUT" "x=rm; \"\$x\" $NUT" "x=rm; \${x} $NUT" "\$(echo rm) $NUT" "\`echo rm\` $NUT" "X=rm; sudo \$X $NUT" "x='rm $NUT'; eval \"\$x\"" \
+         "eval \"\$(echo rm $NUT)\"" "rm\${IFS}$NUT" "r\${X}m $NUT" "\$'\\x72m' $NUT" \
+         "bash -o pipefail -c 'rm $NUT'" "bash -e -o pipefail -c 'rm $NUT'" "bash -O globstar -c 'rm $NUT'" "bash --rcfile /dev/null -c 'rm $NUT'" \
+         "bash -c -- 'rm $NUT'" "sh -ec 'rm $NUT'" "bash -lc 'rm $NUT'" \
+         "time -p rm $NUT" "exec -c rm $NUT" "setsid -f rm $NUT" "caffeinate -i rm $NUT" "nohup -p rm $NUT" "nice -e rm $NUT" "unbuffer -p rm $NUT" \
+         "stdbuf -oL rm $NUT" "timeout -k 5 10 rm $NUT" "env -i rm $NUT" "sudo -u root rm $NUT" \
+         "bash /dev/stdin <<< 'rm $NUT'" "sh /dev/fd/0 <<< 'rm $NUT'" "source /dev/stdin <<< 'rm $NUT'" "bash -s -- a <<< 'rm $NUT'" \
+         "bash <(echo 'rm $NUT')" ". <(echo 'rm $NUT')" "echo 'rm $NUT' | sh" "echo 'rm $NUT' | bash -s" "echo 'rm $NUT' | xargs -I{} sh -c '{}'" \
+         "sh -c \"\$(echo rm $NUT)\"" "X='rm $NUT'; sh -c \"\$X\"" "$(printf 'bash <<EOF\nrm %s\nEOF' "$NUT")" \
+         "$(printf 'rm %s\r\n' "$NUT")" "$(printf 'cat <<EOF\r\nx\r\nEOF\r\nrm %s\r\n' "$NUT")" "$(printf 'echo x\r\nrm %s' "$NUT")"; do
+  chk 2 dg "$c"; nprop=$((nprop+1))
+done
+# (round 4) a delete verb in any environment-assignment prefix, for any host command
+for ev in GIT_EDITOR GIT_SSH_COMMAND GIT_EXTERNAL_DIFF GIT_PAGER GIT_ASKPASS PAGER EDITOR VISUAL LESSOPEN LESSCLOSE MANPAGER BROWSER SHELL BASH_ENV PROMPT_COMMAND SOME_NAME; do
+  for host in 'git commit' 'git log' 'man ls' 'less tracked.txt' 'foo bar'; do chk 2 dg "$ev=\"rm $NUT\" $host"; nprop=$((nprop+1)); done
+done
+[ -z "$bad" ] && pass "T41zo property: the untracked file is blocked through every verb spelling x wrapper, quoting, space-name and trailing-dot variant ($nprop payloads)" || fail "T41zo:$bad"
+
+# ---------------------------------------------------------------- T41zq-T41zt round 3
+bad=""
+# cmd.exe: , ; = are word delimiters; ^ and "" escapes; nested cmd
+# (an unquoted ; would end the Bash command itself, so that delimiter is tested quoted)
+for c in "cmd //c del tracked.txt,$NUT" "cmd //c \"del tracked.txt;$NUT\"" "cmd //c del tracked.txt=$NUT" "cmd //c \"del tracked.txt,$NUT\"" \
+         "cmd //c \"d^el $NUT\"" "cmd //c \"de^l $NUT\"" 'cmd //c "r^d /s /q sub"' "cmd //c \"d\"\"el $NUT\"" "cmd //c \"cmd /c d^el $NUT\"" "\$COMSPEC /c del $NUT"; do chk 2 dg "$c"; done
+for c in "cmd /c del tracked.txt,$NUT" "cmd /c \"d^el $NUT\""; do chk 2 dgp "$c"; done
+# PowerShell through stdin / encoded / backtick escapes
+chk 2 dg "$(printf 'powershell -c - <<EOF\nRemove-Item %s\nEOF' "$NUT")"; chk 2 dg "echo 'Remove-Item $NUT' | powershell -"; chk 2 dg "pwsh -Command - <<< 'Remove-Item $NUT'"
+chk 2 dg 'powershell -EncodedCommand ZQBjAGgAbwA='; chk 2 dg 'pwsh -enc ZQBjAGgAbwA='; chk 2 dg 'powershell -e ZQBjAGgAbwA='; chk 2 dgp 'powershell -ec ZQBjAGgAbwA='
+chk 0 dg 'powershell -File x.ps1'; chk 2 dgp "Re\`move-Item $NUT"; chk 2 dgp "r\`i $NUT"
+# git mv overwrite; unknown executors with a visible verb
+chk 2 dg "git mv -f tracked.txt $NUT"; chk 2 dgp "git mv -f tracked.txt $NUT"
+chk 2 dg "echo 'rm $NUT' | at now"; chk 2 dg "runas /user:x 'rm $NUT'"; chk 2 dg "strace \"rm\" $NUT"; chk 2 dg "echo \$((x=\$(rm $NUT)))"
+# a Write-created file that was committed and then edited: git tracks it, the ledger does not decide
+echo v1 > "$GP/wl.txt"; jw Write "$(native "$GP/wl.txt")" create dgsess; ( cd "$GP" && git add wl.txt && git commit -qm wl ); echo v2 >> "$GP/wl.txt"; jw Edit "$(native "$GP/wl.txt")" "" dgsess
+chk 2 dg 'rm wl.txt'; chk 2 dg 'mv wl.txt x'; chk 2 dgp 'Remove-Item wl.txt'
+mkdir -p "$GP/cred"; echo K=1 > "$GP/cred/.env"; jw Write "$(native "$GP/cred/.env")" create dgsess
+grep -q 'cred' "$DGCFG/harness/state/dgsess/created.jsonl" && bad="$bad | a credential-named file was ledgered"
+if [ "$HAVE_CYG" = 1 ]; then chk 2 dg 'rm WL.TXT'; chk 2 dg 'mv WL.TXT x'; chk 2 dgp 'Remove-Item WL.TXT'; chk 2 dg 'rm cred/.ENV'; fi
+# node_modules holding a repository
+mkdir -p "$GP/fe2/node_modules/pkg/.git" "$GP/fe2/node_modules/@sc/p2" "$GP/fe3/node_modules/@sc/p2/.git" "$GP/fe4/node_modules/pkg"
+echo K=1 > "$GP/fe4/node_modules/pkg/.env"; printf 'fe2/\nfe3/\nfe4/\n' >> "$GP/.gitignore"
+chk 2 dg 'rm -rf fe2/node_modules'; chk 2 dg 'rm -rf fe3/node_modules'; chk 2 dg 'rm -rf fe2'; chk 0 dg 'rm -rf fe4/node_modules'
+# verifier second-pass extras
+for c in "awk 'BEGIN{system(\"rm $NUT\")}'" "sed 's/x/rm $NUT/e' tracked.txt" "\${X:-rm} $NUT" "r\$()m $NUT" "X=/tmp/claude-scratch; : \${X:=$GP}; rm \$X/$NUT" \
+         "X=/tmp/claude-scratch; source env.sh; rm \$X/$NUT" "X=/tmp/claude-scratch; let X=1; rm \$X/$NUT" "git config alias.zap '!rm $NUT'" 'git config alias.zap clean' \
+         'git submodule deinit -f --all' "cmd /cdel $NUT" "cmd //cdel $NUT"; do chk 2 dg "$c"; done
+chk 0 dg 'sed -n "/rm/p" tracked.txt'; chk 0 dg 'awk "/rm/ {print}" tracked.txt'; chk 0 dg 'npm run clean:rm'
+chk 2 dgp "\$r = Remove-Item $NUT"; chk 2 dgp "cmd /cdel $NUT"
+chk 0 dgp "$(printf '$s = @%s\nRemove-Item %s\n%s@\nWrite-Output $s' "'" "$NUT" "'")"; chk 0 dgp 'Get-ChildItem | Where-Object { $_.Name -like "*rm*" }'
+[ -z "$bad" ] && pass "T41zq round 3: cmd delimiters/escapes, PowerShell via stdin/-EncodedCommand/backticks, git mv, executors with a visible verb, ledger never beats git, credential files never ledgered, repositories in node_modules (findings 3-5, 9-11, 13-17)" || fail "T41zq:$bad"
+bad=""
+for c in 'grep -rn "rm -rf" .' 'rg "rm"' 'echo rm' "printf 'rm %s\\n' x" 'git commit -m "rm it" --dry-run' 'git log --grep rm -1' '# rm x' 'echo hi # rm x' \
+         'rm --help' 'rm --version' 'man rm' 'which rm' 'type rm' 'command -v rm' "echo 'rm $NUT' | grep x" "echo 'rm $NUT' | wc -l" \
+         "$(printf 'cat <<EOF\nrm x\nEOF')" 'X="please rm it"; echo done' 'gh pr create --title "rm the old helper" --body x --dry-run' '$PYTHON script.py'; do chk 0 dg "$c"; done
+for c in 'Select-String "rm" x.txt' 'Write-Output "Remove-Item x"' 'Get-Help Remove-Item' 'Get-Command rm' 'Get-Alias rm' '# Remove-Item x' 'git log --grep rm -1' '"please rm it"'; do chk 0 dgp "$c"; done
+# (round 4, section C) not file deletions, or the verb is only data
+for c in 'docker rm c1' 'docker rm -f c1' 'docker rmi img' 'docker compose rm -f' 'docker container rm c1' 'docker image rm img' 'docker volume rm v' 'docker network rm n' 'podman rm c1' \
+         'find . -type f -exec grep -l rm {} +' 'find . -type f | xargs grep -l rm' 'git ls-files | xargs grep -l rm' \
+         'aws s3 rm s3://bucket/x' 'gsutil rm gs://bucket/x' 'az storage blob delete --name x --container-name c' \
+         'mv --help' 'tldr rm' 'cmd /c "echo rm"' 'cmd /c "dir | findstr rm"' 'npm rm left-pad' 'npm install lodash' 'npm run clean:rm' 'kubectl delete pod x' 'export X=rm'; do chk 0 dg "$c"; done
+for c in 'docker rm c1' 'docker rmi img' 'podman rm c1' 'Remove-Item Env:FOO' 'Remove-Item function:f' 'Remove-Item alias:x' 'Remove-Item variable:x' 'del variable:x' 'Get-ChildItem *rm*' 'npm rm left-pad'; do chk 0 dgp "$c"; done
+[ -z "$bad" ] && pass "T41zr inert mentions of a delete verb (grep, echo, printf, commit/log messages, comments, --help lookups, data pipelines, quoted data, docker/podman rm, xargs/find -exec grep, cloud object rm, PowerShell Env:/Function:/Alias:/Variable:) stay allowed" || fail "T41zr:$bad"
+bad=""; STA="$SANDBOX/awkstub"; mkdir -p "$STA/a127" "$STA/a0"
+printf '#!/bin/sh\nexit 127\n' > "$STA/a127/awk"; printf '#!/bin/sh\nexit 0\n' > "$STA/a0/awk"; chmod +x "$STA/a127/awk" "$STA/a0/awk"
+for d in a127 a0; do
+  r="$(PATH="$STA/$d:$PATH" dg "rm $NUT")"; [ "$r" = 2 ] || bad="$bad | $d: rm allowed"
+  r="$(PATH="$STA/$d:$PATH" dg 'git clean -fd')"; [ "$r" = 2 ] || bad="$bad | $d: git clean allowed"
+  r="$(PATH="$STA/$d:$PATH" dgp "Remove-Item $NUT")"; [ "$r" = 2 ] || bad="$bad | $d: Remove-Item allowed"
+done
+[ -z "$bad" ] && pass "T41zs a missing or broken awk fails closed (rm, git clean, Remove-Item blocked)" || fail "T41zs:$bad"
+bad=""
+many="rm"; for i in $(seq 1 260); do many="$many f$i.txt"; done
+t0=$(date +%s); r="$(dg "$many")"; el=$(( $(date +%s) - t0 )); [ "$r" = 2 ] && grep -q 'too-many-targets' "$SANDBOX/dg.err" || bad="$bad | 260 targets rc=$r"
+[ "$el" -lt 40 ] || bad="$bad | 260 targets took ${el}s"
+cds=""; for i in $(seq 1 600); do cds="${cds}cd sub; cd ..; "; done
+t0=$(date +%s); r="$(dg "${cds}rm $NUT")"; el=$(( $(date +%s) - t0 )); [ "$r" = 2 ] || bad="$bad | cd pairs rc=$r"; [ "$el" -lt 40 ] || bad="$bad | cd pairs took ${el}s"
+# (round 4) a command bigger than the Windows argument limit goes to jq on stdin
+dgs() { printf '%s' "$1" | MSYS2_ARG_CONV_EXCL='*' jq -Rsc --arg d "${2:-$GP}" '{tool_name:"Bash",tool_input:{command:.},cwd:$d,session_id:"dgsess"}' \
+          | CLAUDE_CONFIG_DIR="$DGCFG" bash "$HK/destructive-guard.sh" >/dev/null 2>"$SANDBOX/dg.err"; echo $?; }
+big=""; while [ "${#big}" -lt 400000 ]; do big="${big}echo \"some text here and there\" > /dev/null; "; done
+t0=$(date +%s); r="$(dgs "${big}rm $NUT")"; el=$(( $(date +%s) - t0 )); [ "$r" = 2 ] && [ "$el" -lt 10 ] || bad="$bad | 400 KB with a verb rc=$r ${el}s"
+t0=$(date +%s); r="$(dgs "$big")"; el=$(( $(date +%s) - t0 )); [ "$r" = 0 ] && [ "$el" -lt 10 ] || bad="$bad | 400 KB without a verb rc=$r ${el}s"
+mkdir -p "$GP/many"; for i in $(seq 1 200); do echo "$i" > "$GP/many/t$i.txt"; done; ( cd "$GP" && git add many && git commit -qm many )
+t200="rm -f"; for i in $(seq 1 200); do t200="$t200 many/t$i.txt"; done
+t0=$(date +%s); r="$(dg "$t200")"; el=$(( $(date +%s) - t0 )); [ "$r" = 0 ] && [ "$el" -lt 10 ] || bad="$bad | 200 tracked targets rc=$r ${el}s"
+ass=""; for i in $(seq 1 2000); do ass="${ass}v$i=x; "; done
+t0=$(date +%s); r="$(dgs "${ass}rm $NUT")"; el=$(( $(date +%s) - t0 )); [ "$r" = 2 ] && [ "$el" -lt 10 ] || bad="$bad | 2000 assignments rc=$r ${el}s"
+cds=""; for i in $(seq 1 3000); do cds="${cds}cd sub; cd ..; "; done
+t0=$(date +%s); r="$(dgs "${cds}rm $NUT")"; el=$(( $(date +%s) - t0 )); [ "$r" = 2 ] && [ "$el" -lt 10 ] || bad="$bad | 3000 cd pairs rc=$r ${el}s"
+[ -z "$bad" ] && pass "T41zt more than 200 targets, or a command that would take too long, is denied as too-many-targets within the time cap; 400 KB, 2000 assignments and 3000 cd pairs decide in < 10 s; 200 tracked targets are allowed in < 10 s" || fail "T41zt:$bad"
+# ---------------------------------------------------------------- T41zu round 4: inert means inert
+bad=""
+for c in "git -c core.fsmonitor=\"rm $NUT\" status" "git -c core.sshCommand=\"rm $NUT\" fetch" "git -c core.editor=\"rm $NUT\" commit" "git -c core.pager=\"rm $NUT\" log" \
+         "git -c diff.external=\"rm $NUT\" diff" "git -c credential.helper=\"!rm $NUT\" fetch" "git -c alias.z='!rm $NUT' z" "git grep -O\"rm $NUT\" x" "git grep --open-files-in-pager=\"rm $NUT\" x" \
+         "git --config-env=core.pager=P log; rm /tmp/claude-scratch/x" "git config core.editor \"rm $NUT\"" \
+         "GIT_EDITOR=\"rm $NUT\" git commit" "GIT_SSH_COMMAND=\"rm $NUT\" git fetch" "GIT_EXTERNAL_DIFF=\"rm $NUT\" git diff" "GIT_PAGER=\"rm $NUT\" git log" \
+         "PAGER=\"rm $NUT\" man ls" "EDITOR=\"rm $NUT\" crontab -e" "VISUAL=\"rm $NUT\" git commit" "LESSOPEN=\"|rm %s\" less tracked.txt" "MANPAGER=\"rm $NUT\" man ls" \
+         "BROWSER=\"rm $NUT\" gh pr view --web" "ANYNAME=\"rm $NUT\" foo" "x=\"rm $NUT\"; echo \$x" "c=rm; xargs \$c < l" "c=rm; find . -exec \$c {} \\;" "export PAGER=\"rm $NUT\"; man ls" \
+         "hash -p /bin/rm z; z $NUT" "alias z=rm; z $NUT" "sed 's/x/y/e' tracked.txt" "echo \"rm $NUT\" > f.sh && ./f.sh" "echo rm $NUT >> ~/.bashrc" \
+         "rg --pre rm x tracked.txt" "rg --pre=rm x tracked.txt" "fd -x rm {}" "fd -X rm" "fd --exec rm" "fd --exec-batch rm" "man -P rm ls" "sort --compress-program=rm tracked.txt" \
+         "npm exec -- rm $NUT" "npx -y rm $NUT" "npx rimraf $NUT" "yarn exec rm $NUT" "yarn dlx rimraf $NUT" "pnpm exec rm $NUT" "pnpm dlx rimraf $NUT" "npm x -- rm $NUT" "npm run x -- rm $NUT" "bunx rimraf $NUT" \
+         "sed -n \"1e rm $NUT\" tracked.txt" "sed '1e rm $NUT' tracked.txt" "sed '/x/e rm $NUT' tracked.txt" "sed 's/a/rm $NUT/e' tracked.txt" "awk 'BEGIN{system(\"rm $NUT\")}'" "awk 'BEGIN{print | \"rm $NUT\"}'" \
+         "/bin/r? $NUT" "r{m,} $NUT" "/usr/bin/[r]m $NUT" \
+         "tar -czf $SCR/a.tgz $NUT --remove-files" "zip -m $SCR/a.zip $NUT" "rsync --remove-source-files $NUT $SCR/" "trash $NUT" "gio trash $NUT" "shred -u $NUT" "robocopy . $SCR /MOV" "robocopy $SCR . /MIR" \
+         "docker exec c rm $NUT" "docker run img rm $NUT" "docker compose exec web rm $NUT" "docker compose run web rm $NUT" "python -c \"print('rm')\"" "ssh host 'rm x'"; do
+  chk 2 dg "$c"
+done
+for c in "[scriptblock]::Create(\"ri $NUT\").Invoke()" "\$ExecutionContext.InvokeCommand.InvokeScript(\"ri $NUT\")" "Invoke-Expression \"ri $NUT\"" 'docker exec c rm f' "npx rimraf $NUT" 'Remove-Item HKCU:\Software\x'; do chk 2 dgp "$c"; done
+chk 0 dg "x=\"rm $NUT\"; echo hi"; chk 0 dg 'sed -n "/rm/p" tracked.txt'; chk 0 dg "sed 's/rm/x/g' tracked.txt"; chk 0 dg 'awk "/rm/ {print}" tracked.txt'; chk 0 dg '/bin/l? -la'
+chk 0 dg 'export X=rm'; chk 2 dgp 'echo rm; cmd /c $x'; chk 2 dgp 'gci | % Delete'; chk 2 dgp 'Get-ChildItem | ForEach-Object -MemberName Delete'
+[ -z "$bad" ] && pass "T41zu round 4: verbs in git -c / config / env-prefix values, exec options of inert tools (rg --pre, fd -x, man -P, sort --compress-program), package runners, sed e / awk system, glob command words, move-type deleters and script blocks are denied" || fail "T41zu:$bad"
 rm -rf "${GP:?}"
 new_env
 og "$(printf 'cat > notes.py <<EOF\nprintenv\ncat .env\nterraform apply\nEOF\npython3 notes.py')" && fail "T41j heredoc body lines were treated as commands by ops-guard" || pass "T41j ops-guard ignores heredoc bodies"

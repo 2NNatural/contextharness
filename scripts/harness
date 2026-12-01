@@ -227,6 +227,10 @@ cmd_doctor() {
   done
   if grep -q 'ops-guard.sh' "${s}" 2>/dev/null && command -v jq >/dev/null 2>&1 && ! jq -e '[.hooks.PreToolUse[]? | select(any(.hooks[]?; (.command // "") | contains("ops-guard.sh"))) | (.matcher // "")] | any(test("Write"))' "${s}" >/dev/null 2>&1; then
     bad "hook ops-guard: registered without Write/Edit, so edits to the off switch and trust list are not checked (re-run ./install.sh)"; fi
+  if grep -q 'destructive-guard.sh' "${s}" 2>/dev/null && command -v jq >/dev/null 2>&1 && ! jq -e '[.hooks.PreToolUse[]? | select(any(.hooks[]?; (.command // "") | contains("destructive-guard.sh"))) | (.matcher // "")] | any(test("PowerShell"))' "${s}" >/dev/null 2>&1; then
+    bad "hook destructive-guard: registered for Bash only, so deletes through the PowerShell tool are not checked (re-run ./install.sh)"; fi
+  if grep -q 'destructive-guard.sh' "${s}" 2>/dev/null && command -v jq >/dev/null 2>&1 && ! jq -e '[.hooks.PreToolUse[]?.hooks[]? | select((.command // "") | contains("destructive-guard.sh"))] | length > 0 and all(.onFailure == "block" and (.timeout // 0) > 0)' "${s}" >/dev/null 2>&1; then
+    bad "hook destructive-guard: registered without \"onFailure\": \"block\" and a timeout, so a timed-out or crashed guard lets the command through (re-run ./install.sh)"; fi
   if h_off; then bad "kill switch is ON — all workflow hooks are disabled (harness on to re-enable)"; fi
   [ -e "${CLAUDE_DIR}/codex-routing.on" ] && { command -v codex >/dev/null 2>&1 && good "Codex routing ON, codex $(codex --version 2>/dev/null | head -1)" || bad "Codex routing ON but the codex CLI is not installed"; } || echo "  off   Codex cross-vendor review (touch ${CLAUDE_DIR}/codex-routing.on to enable)"
   echo "${ok} ok, ${warn} warning(s)"

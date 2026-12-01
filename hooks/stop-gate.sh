@@ -55,7 +55,26 @@ allow() {
 }
 
 r0="$(cat "${H_STATE}/recipe0" 2>/dev/null)"   # recipe present at session start (absent file: assume yes)
+# Journal edit records, as jq: paths are compared in one spelling (C:\x, c:/x and /c/x
+# are the same place; case ignored; a stray CR from older journals dropped), and only
+# edits inside the project root count as code of THIS project (a scratch file under
+# %TEMP% or a file in another directory is not). Docs never need verification.
+nj_defs='def norm: gsub("\r";"")|gsub("\\\\";"/")|sub("^/(?<d>[a-zA-Z])/";"\(.d):/")|ascii_downcase|sub("/+$";"");
+  def doc: (.f|sub("\r$";"")|test("\\.(md|mdx|txt|rst|adoc)$"));
+  def inroot: (.f|sub("\r$";"")) as $n | ($outs|index($n)|not);
+  def codeedit: .k=="edit" and (doc|not) and inroot; '
 ingit=0; git -C "${root}" rev-parse --is-inside-work-tree >/dev/null 2>&1 && ingit=1
+# The Stop payload's cwd need not be inside the project (the shell may have moved, or
+# the session started elsewhere). Then the project is where this session's code edits
+# landed: the git repository of the newest edited file that has one.
+if [ "${ingit}" = 0 ]; then
+  while IFS= read -r f; do
+    d="${f%[/\\]*}"; [ -n "${d}" ] && [ "${d}" != "${f}" ] && [ -d "${d}" ] || continue
+    top="$(git -C "${d}" rev-parse --show-toplevel 2>/dev/null)" || continue
+    [ -n "${top}" ] && { root="${top}"; ingit=1; break; }
+  done < <(h_jlines <"${J}" | jq -r 'select(.k=="edit" and (.f|sub("\r$";"")|test("\\.(md|mdx|txt|rst|adoc)$")|not))|.f' 2>/dev/null \
+             | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) if (!s[a[i]]++) print a[i] }' | head -50)
+fi
 # HEAD at session start, if recorded — used only when this session ran a git command
 # that creates commits (journal flag g). Otherwise a pull, a branch switch or the
 # operator's own commit would count as this session's change.
@@ -64,14 +83,40 @@ start=""
   && start="$(head -n 1 "${H_STATE}/head" 2>/dev/null)"
 # Outside git: the journal's code edits and unreadable records (a torn line may have
 # swallowed an edit, so it counts as a change rather than failing open).
-nj_filter='select(.k=="corrupt" or (.k=="edit" and (.f|test("\\.(md|mdx|txt|rst|adoc)$")|not)))'
+# Which journal edit paths are POSITIVELY outside the project root? Fail-safe: a path is
+# ignored only when it resolves (h_canon: \ and / spellings, /cygdrive/c, /c/, case, "..",
+# links, 8.3 names; \?\ and \.\ prefixes stripped here) to a real place that is not under
+# the root. Anything unresolvable or relative stays "in the project", so the gate stays armed.
+path_outside() {
+  local p="${1%$'\r'}"
+  p="${p//\\//}"
+  case "${p}" in //\?/UNC/*|//./UNC/*) return 1 ;; //\?/*|//./*) p="${p:4}" ;; /\?/*|/./*) p="${p:3}" ;; esac
+  case "${p}" in /cygdrive/[A-Za-z]|/cygdrive/[A-Za-z]/*) p="${p:10:1}:/${p:12}" ;; esac
+  case "${p}" in [A-Za-z]:/*|/*) ;; *) return 1 ;; esac
+  h_canon "${p}" "${root}" || {
+    [ -e "${p}" ] && command -v cygpath >/dev/null 2>&1 || return 1
+    p="$(cygpath -l -m -- "${p}" 2>/dev/null)"; [ -n "${p}" ] && h_canon "${p}" "${root}" || return 1
+  }
+  local res="${HC_RES}"
+  h_canon "${root}" "${root}" || return 1
+  [ "${res}" = "${HC_RES}" ] && return 1
+  case "${res}" in "${HC_RES%/}"/*) return 1 ;; esac
+  return 0
+}
+outs_list=""
+while IFS= read -r f; do
+  f="${f%$'\r'}"; [ -n "${f}" ] || continue
+  path_outside "${f}" && outs_list="${outs_list}${f}"$'\n'
+done < <(h_jlines <"${J}" | jq -r 'select(.k=="edit")|.f' 2>/dev/null | tr -d '\r' | awk '!s[$0]++' | head -300)
+outs="$(printf '%s' "${outs_list}" | jq -Rs 'split("\n")|map(select(length>0))' 2>/dev/null)"; [ -n "${outs}" ] || outs='[]'
+nj_filter='select(.k=="corrupt" or codeedit)'
 # Fingerprint of the code changes. In git: working tree plus files changed by commits
 # made since the session started. Outside git: the journal's code-edit records plus
 # the current content of those files (so writes no tool event recorded still show).
 fingerprint() {
   if [ "${ingit}" = 1 ]; then h_dirty_hash "${root}" "${start}"
-  else { h_jlines <"${J}" | jq -c "${nj_filter}|[.t,.f,.k]" 2>/dev/null
-         h_jlines <"${J}" | jq -c "${nj_filter}" 2>/dev/null | h_journal_content "${root}"; } | h_hash; fi
+  else { h_jlines <"${J}" | jq -c --argjson outs "${outs}" "${nj_defs}${nj_filter}|[.t,.f,.k]" 2>/dev/null
+         h_jlines <"${J}" | jq -c --argjson outs "${outs}" "${nj_defs}${nj_filter}" 2>/dev/null | h_journal_content "${root}"; } | h_hash; fi
 }
 if [ "${ingit}" = 1 ]; then
   [ -n "$(h_changed_files "${root}" "${start}")" ] || allow  # no code changes on disk or in new commits
@@ -79,7 +124,7 @@ if [ "${ingit}" = 1 ]; then
   lw="$(h_jlines <"${J}" | jq -rs '[.[]|select(.k=="edit" or (.k=="exec" and .w))|.t]|max // 0' 2>/dev/null)"
   last_change="$(h_last_change "${root}" "${start}" "${lw}")"
 else
-  last_change="$(h_jlines <"${J}" | jq -rs "[.[]|${nj_filter}|if .k==\"corrupt\" then 1 else .t end]|max // 0" 2>/dev/null)"
+  last_change="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}|if .k==\"corrupt\" then 1 else .t end]|max // 0" 2>/dev/null)"
   [ "${last_change:-0}" -gt 0 ] || allow
 fi
 cur="$(fingerprint)"
@@ -141,8 +186,8 @@ fi
 # "After" means both later in the journal than the last recorded edit or unreadable
 # record (ordering is exact) and not older than the newest changed file (catches edits
 # made via shell).
-ran="$(h_jlines <"${J}" | jq -rs --argjson since "${last_change:-0}" '
-    (to_entries | map(select(.value.k=="edit" or .value.k=="corrupt")) | (last // {key:-1}) | .key) as $i
+ran="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" --argjson since "${last_change:-0}" "${nj_defs}"'
+    (to_entries | map(select(.value | .k=="corrupt" or codeedit)) | (last // {key:-1}) | .key) as $i
     | [to_entries[] | select(.key > $i) | .value | select(.k=="exec" and .ev and .ok and .t >= $since)] | length' 2>/dev/null)"
 if [ "${ran:-0}" -gt 0 ]; then
   printf '%s' "${cur}" >"${H_STATE}/verified"
@@ -153,7 +198,16 @@ note=""
 [ "${status}" = "untrusted" ] && note=" (A verify recipe exists but has not been trusted, so it was not run.)"
 # No edit-tool event on a code file: the change came from a shell command that may
 # write files, or from outside this session. Say exactly that rather than "You changed code".
-edits="$(h_jlines <"${J}" | jq -rs '[.[]|select(.k=="corrupt" or (.k=="edit" and (.f|test("\\.(md|mdx|txt|rst|adoc)$")|not)))]|length' 2>/dev/null)"
+edits="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}]|length" 2>/dev/null)"
+# Never block without naming a file. In git the list is the changed files; outside git it
+# is the code files the journal recorded inside the project. Only an unreadable journal
+# record has no name — say that instead of printing an empty list.
+if [ "${ingit}" = 1 ]; then clist="$(h_changed_files "${root}" "${start}" 2>/dev/null | head -8 | tr '\n' ' ')"
+else clist="$(h_jlines <"${J}" | jq -r --argjson outs "${outs}" "${nj_defs}select(codeedit)|.f" 2>/dev/null | awk '!s[$0]++' | head -8 | tr '\n' ' ')"; fi
+if [ -z "${clist// /}" ]; then
+  [ "${edits:-0}" -gt 0 ] || allow
+  clist="(an unreadable journal record; the changed file cannot be named)"
+fi
 if [ "${edits:-0}" -gt 0 ]; then
   what="code was changed but nothing was run afterwards to check it."
   head_line="You changed code and ran nothing afterwards, so there is no evidence it works."
@@ -164,6 +218,6 @@ fi
 [ "${blocks}" -ge 1 ] && release "${what}${note}"
 block "[harness stop-gate] ${head_line}${note}
 
-Changed: $(h_changed_files "${root}" "${start}" 2>/dev/null | head -8 | tr '\n' ' ')
+Changed: ${clist}
 
 Before finishing: exercise the change for real (run the tests, run the script on a representative input, hit the endpoint, load the page) and report what you observed. A build or type-check alone is not evidence of behaviour. If it genuinely cannot be run here, say so explicitly and label the work UNVERIFIED in your report."

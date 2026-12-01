@@ -13,6 +13,119 @@ closed: per-finding status (resolved, or mitigated with the residue listed in
 docs/LIMITATIONS.md) is in docs/ARCHITECTURE.md › Codex cross-vendor review and the two
 review tables after it.
 
+### Fixed — stop-gate false alarm ("you changed code and ran nothing", empty file list)
+- Windows jq writes CRLF, so `"x.md\r"` reached the journal and no doc-extension test matched;
+  harness-lib now uses `jq -b` and strips CR. When the Stop payload's cwd was not in a git
+  repo the fallback counted every edit by any agent anywhere (scratch files, docs) as project
+  code and blocked with an empty "Changed:" list. Edits are now scoped to the project root
+  (path spellings C:\, c:/, /c/ and case are one place; the root is recovered from the
+  newest edited file's git repo), docs edited after a run no longer cancel it, and the gate
+  never blocks without naming a changed file.
+- ops-guard: credential reads via `sed --expression=`, `grep -nf/-hf/-Ff`, `--file=`, `rg --files`
+  ask again; deploy-like names split on backslash/camelCase/digits and `deployment`/`redeploy`/
+  `predeploy`/`postdeploy` ask; the notes/check/dry exemption needs every later token harmless.
+
+### Fixed — ops-guard precision
+- **Search patterns are not file paths.** `grep -rn credentials src` no longer asks; the
+  pattern/script of grep, rg, egrep, fgrep, awk and sed is skipped, file operands
+  (`grep KEY .env`) and `cat` are still judged. Fixtures such as `credentials.json` keep asking.
+- **Whole-token deploy matching.** Script, npm-script, make-target and `bash script` names are
+  split at `- _ . : /` and ask on a token deploy/release/publish/prod/production/migrate
+  (`reproduce`, `product-docs`, `publisher-test`, `release-notes`, `deploy-check` are quiet).
+- **`clean`/`flush` only for databases.** `rake clean`, `rails assets:clean` are quiet;
+  `db:drop|reset|flush|clean|purge`, `manage.py flush` and `flyway clean` ask.
+- docs/LIMITATIONS.md: edit-tool matching is by suffix (a Write to `docs/harness/off.md` does not ask).
+
+### Fixed — destructive-guard precision (both directions)
+- **Windows paths.** Targets and scratch roots are canonicalised (backslashes, `C:/`,
+  `/c/`, letter case, `..`, 8.3 short names, symlinks/junctions) and relative targets are
+  joined onto the payload `cwd`. Deletes inside `%TEMP%` and the session scratchpad are no
+  longer blocked in every spelling agents use; a path that only LOOKS like it is in temp
+  (a junction into the project) is judged at its real location. `\\?\`, UNC,
+  drive-relative and unresolvable short names block.
+- **Temp roots themselves** (`/tmp`, `%TEMP%`, `C:/`, `/`, `<TEMP>/claude`) are no longer
+  treated as scratch.
+- **Glob hole closed (was fail-open).** `rm notes*` or `cd sub && rm *.log` used to be
+  judged as the non-existent `notes`/`sub/` and allowed; globs are now expanded in the
+  command's directory and every match is judged.
+- **Quoted text no longer arms the guard** (`grep -rn "rm -rf x"`, `echo "please mv it"`),
+  except when the command can run quoted text as code (eval, `$(`, backticks, xargs,
+  `-exec`, shells, …).
+- **git clean** is judged by its own dry run instead of always blocked; `-n` is allowed;
+  `-ff`, `-i` and unknown flags block.
+- **PowerShell tool guarded.** The hook is registered for `Bash|PowerShell`; an existing
+  Bash-only registration is upgraded by `./install.sh` and `harness doctor` warns about it.
+- **Files this session created with the Write tool** can be deleted again while unchanged
+  (ledger written by `journal`; credential-named files excluded).
+- **Deny text** lists every blocked target with a reason class, says what is allowed and
+  not to retry in another form, and no longer prints a ready-to-paste
+  `HARNESS_ALLOW_DESTRUCTIVE=1 <command>` line.
+- **Shell-word tokenizer (fail-open holes closed).** An independent verifier ran ~1,550
+  payloads through the new and old guard. The Bash command is now split into whole shell
+  words (quotes, escapes, continuations, here-documents, `$( )`, backticks) before anything
+  is judged, so names with spaces (`rm "my notes.txt"`), `\rm`, `rm.exe`, `/usr/bin/rm`,
+  `"git" clean`, `git --no-pager clean` and wrapper prefixes (`sudo`, `env`, `time`,
+  `nohup`, `command`, `exec`, `timeout`, `busybox`) are all seen. Strings run by `bash -c`,
+  `eval`, `trap`, `watch`, `su -c`, `cmd /c` and `powershell -c` are judged; a `cd` inside them
+  makes relative targets unresolvable. Verbs behind `xargs`, `parallel`, `find -exec`,
+  `find -delete`, `ssh`/`docker`/`wsl` or a shell reading stdin block.
+- **Unresolvable words block**: a variable assigned more than once, appended, unset or
+  read; `$( )`/backtick arguments to `git clean`; `{}` placeholders; `%VAR%` in cmd strings.
+- **Repository history protected**: a directory that is, holds or is above a `.git` is
+  never restorable (`rm -rf .` in a clean repo, a nested repo). Assume-unchanged and
+  skip-worktree files are not "clean". Credential-named files inside ignored directories
+  are caught; a directory too large to scan fully blocks.
+- **Session scratchpads**: the scratchpad directory itself, task output next to it and
+  other sessions' scratchpads are no longer scratch.
+- **mv** judges an existing destination that would be overwritten (also `-t`).
+- **Trailing dots/spaces** in Windows names are resolved as Windows does.
+- **PowerShell**: `&Remove-Item`, `.Remove-Item`, quoted comma lists, `rm.exe`, full-path
+  `git.exe`/`rm.exe`, and `git rm` (now judged in both tools).
+- **Inline override** counts only as a leading assignment of the delete command itself.
+- **cd followed precisely**: after `cd <literal dir> &&`, targets are judged in that
+  directory only (`cd /tmp/x && rm -rf *` is allowed again).
+- **Backstop (round 3): never less strict than main on unaccounted verbs.** The raw command
+  is normalised and its delete verbs counted; the scan must account for every one
+  (judged, or recognised as data). Closes split spellings (`r"m"`, `r\m`, `rm${IFS}x`,
+  `$'\x72m'`), dynamic command words (`$x f`, `$(echo rm) f`, `$COMSPEC /c del f`), shell
+  options before `-c` (`bash -o pipefail -c`), wrapper options (`time -p rm`), scripts fed
+  through stdin or process substitution (`bash /dev/stdin <<<`, `bash <(…)`, `… | sh`,
+  `powershell -`), CRLF here-documents, arithmetic `$(( $(…) ))`, unknown executors
+  (`strace "rm" f`, `| at now`).
+- **cmd.exe** delimiters `, ; =`, `^` and `""` escapes and nested `cmd /c` are read as cmd
+  reads them; **PowerShell** backtick escapes in command names; `-EncodedCommand` always
+  denied; **git mv** judged like mv.
+- **Git state is read once per repository** (status + ls-files, case-insensitive on
+  Windows): a Write-created file that was later committed and edited is no longer allowed
+  by the ledger; credential files are matched in any letter case and never ledgered.
+- **Fail closed without awk**; **caps**: more than 200 targets or 25 s = too-many-targets;
+  the installer gives the hook a 60-second timeout.
+- **Usability**: `rm --help`, `man rm`, `which rm`, `command -v rm`, `Get-Help Remove-Item`,
+  `Get-Command rm` are allowed.
+- **Round 4 — inert means inert.** A delete verb is data only as a plain operand of an
+  allow-listed command with no program-running option (`rg --pre`, `fd -x`, `man -P`,
+  `sort --compress-program`, `git grep -O`), no environment-assignment prefix holding a
+  verb (any variable name), and no git `-c` / `--config-env` / `git config` value holding
+  one. A variable holding a verb may not be used later. Package runners (`npm exec`,
+  `npx`, `dlx`, `run … -- rm`) with a delete program are denied; package-name
+  subcommands are not. sed `e` (with addresses) and awk `system`/pipes with a verb are
+  denied. Glob/brace command words that can name a verb are denied. Move-type deleters
+  (`tar --remove-files`, `zip -m`, `7z -sdel`, `rsync --remove-source-files`, `robocopy
+  /MOV /MIR /PURGE`, `trash`) are judged on their sources. PowerShell script blocks /
+  InvokeScript with a verb are denied.
+- **Round 4 — over-blocking fixed**: `docker`/`podman rm|rmi|… rm`, `xargs grep -l rm`,
+  `find -exec grep rm`, `aws s3 rm s3://…`, `gsutil rm gs://…`, `mv --help`, `tldr rm`,
+  `cmd /c "echo rm"`, PowerShell `Remove-Item Env:FOO` / `Get-ChildItem *rm*` / `npm rm x`.
+- **Round 4 — performance**: normalisation and counting run in one linear awk pass
+  (split/join, not gsub); file targets are looked up in a per-repository index without
+  starting processes; 200 tracked targets are judged in about 2.5 s; a command over 64 KB
+  with a verb is denied without analysis; more than 1,000 simple commands is
+  too-many-targets.
+- **Final review**: no remaining hole that main blocks; known limits (unparseable payloads fail open, some sync/move deleters and option spellings not recognised, slow 30–64 KB commands, path-spelling duplicates in the installer upgrade) are listed in docs/LIMITATIONS.md.
+- **Round 4 — installer**: the guard is registered with `"onFailure": "block"` and a
+  60-second timeout; a plain re-install upgrades an existing registration lacking
+  either; `harness doctor` warns. An EXIT trap turns any unexpected exit status into a deny.
+
 ### Fixed — verification gate
 - **Shell-only edits arm the gate.** The journal marks commands that may write files
   (`sed -i`, redirections, `cp`/`mv`, `git checkout` …), matched anywhere at a word

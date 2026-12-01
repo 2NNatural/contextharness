@@ -8,6 +8,11 @@ H_DIR="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/harness"
 # Kill switch: one file or one env var turns every workflow hook into a no-op.
 h_off() { [ "${HARNESS_OFF:-}" = "1" ] || [ -e "${H_DIR}/off" ]; }
 
+# Windows jq writes CRLF: every "jq -r" value then ends in a carriage return that
+# $(...) does not strip, and a file path or command reaches the journal as "x.md\r"
+# (which no "\.md$" test matches). -b (jq >= 1.7) keeps LF; older jq lacks the flag.
+if command jq -b -n 1 >/dev/null 2>&1; then jq() { command jq -b "$@"; }; fi
+
 h_hash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-16; else shasum -a 256 | cut -c1-16; fi; }
 h_filehash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 h_mtime() { stat -c '%Y' "$1" 2>/dev/null || stat -f '%m' "$1" 2>/dev/null; }
@@ -21,7 +26,7 @@ h_read_payload() {
   vars="$(printf '%s' "${H_PAYLOAD}" | jq -r '[
       (.session_id // "nosession"), (.cwd // ""), (.hook_event_name // ""), (.tool_name // ""),
       ((.agent_id // "") + (.agent_type // "")), (.permission_mode // ""), (.prompt_id // "noprompt")
-    ] | map(gsub("[\u001f\n]"; " ")) | join("\u001f")' 2>/dev/null)" || return 1
+    ] | map(gsub("[\u001f\n]"; " ")) | join("\u001f")' 2>/dev/null | tr -d '\r')" || return 1
   # Unit-separator, not tab: whitespace IFS characters collapse empty fields.
   IFS=$'\x1f' read -r H_SID H_CWD H_EVENT H_TOOL H_AGENT H_MODE H_PROMPT <<<"${vars}"
   H_SID="$(printf '%s' "${H_SID}" | tr -c 'A-Za-z0-9._-' '_')"
@@ -30,7 +35,7 @@ h_read_payload() {
   H_STATE="${H_DIR}/state/${H_SID}"
   return 0
 }
-h_get() { printf '%s' "${H_PAYLOAD}" | jq -r "$1 // empty" 2>/dev/null; }
+h_get() { printf '%s' "${H_PAYLOAD}" | jq -r "$1 // empty" 2>/dev/null | tr -d '\r'; }
 
 # Project root = git toplevel when there is one, else the session cwd.
 h_root() { git -C "${H_CWD}" rev-parse --show-toplevel 2>/dev/null || printf '%s' "${H_CWD}"; }
@@ -204,6 +209,147 @@ $(h_inline_scripts "$1")"
   # A writer anywhere at a word boundary (after `for … do`, `find -exec`, `(`, `env X=1`,
   # inside `bash -c '…'`), not only at the start of a segment.
   printf '%s\n' "${c}" | grep -Eq "(^|[[:space:];&|({!\`])(sudo[[:space:]]+)?(cp|mv|rm|rmdir|touch|tee|ln|patch|install|rsync|unzip|tar|dd|truncate|xargs|chmod|(sed|perl|awk|gawk)[[:space:]][^;&|]*(-[A-Za-z]*i|--in-place)|git[[:space:]]+(checkout|restore|apply|stash|reset|merge|pull|rebase|cherry-pick|am|revert|switch|mv|rm|clean))([.=[:space:]]|\$)"
+}
+
+# --- Path canonicalisation (destructive-guard, journal's created-file ledger) ---------
+# True on Git Bash / MSYS / Cygwin, where paths come in Windows and POSIX spellings.
+h_win() { case "${OSTYPE:-}" in msys*|cygwin*|win32*) return 0 ;; esac; return 1; }
+# h_lexnorm <absolute path> -> HL: "." and ".." resolved lexically, duplicate and trailing
+# slashes dropped. Keeps a leading "X:" drive. No filesystem access.
+h_lexnorm() {
+  local p="$1" pre="" c n=0 i=0 out nf=0 IFS=/
+  local -a a=()
+  case "$p" in [A-Za-z]:/*) pre="${p%%/*}"; p="${p#*/}" ;; /*) p="${p#/}" ;; esac
+  case $- in *f*) nf=1 ;; esac; set -f
+  for c in $p; do
+    case "$c" in
+      ''|.) ;;
+      ..) if [ "$n" -gt 0 ]; then n=$((n-1)); unset "a[$n]"; fi ;;
+      *) a[$n]="$c"; n=$((n+1)) ;;
+    esac
+  done
+  [ "$nf" = 1 ] || set +f
+  out="$pre"; while [ "$i" -lt "$n" ]; do out="${out}/${a[$i]}"; i=$((i+1)); done
+  [ "$n" -gt 0 ] || out="${pre}/"
+  HL="$out"
+}
+# H_TMPMIX: the Windows form of MSYS's /tmp mount. %TEMP%/%TMP% usually IS that
+# directory (checked with cd -P, no fork); otherwise ask cygpath once.
+h_tmpmix() {
+  local here="$PWD" t
+  for t in "${TEMP:-}" "${TMP:-}"; do
+    t="${t//\\//}"
+    case "$t" in *'~'*) continue ;; [A-Za-z]:/*) ;; *) continue ;; esac
+    if builtin cd -P -- "$t" 2>/dev/null && [ "$PWD" = /tmp ]; then builtin cd -- "$here"; H_TMPMIX="${t%/}"; return 0; fi
+    builtin cd -- "$here" 2>/dev/null
+  done
+  command -v cygpath >/dev/null 2>&1 || return 1
+  H_TMPMIX="$(cygpath -m /tmp 2>/dev/null)"; [ -n "${H_TMPMIX}" ]
+}
+# h_cmpform <absolute path> -> HM: the comparison form. MSYS/Cygwin: Windows "mixed"
+# form (c:/users/...), lower-cased (NTFS is case-insensitive). macOS: /private dropped.
+# Returns 1 when the form cannot be computed (no cygpath for an MSYS-internal path).
+h_cmpform() {
+  local p="$1" d
+  HM=""
+  if h_win; then
+    case "$p" in
+      [A-Za-z]:/*) ;;
+      /cygdrive/[A-Za-z]|/cygdrive/[A-Za-z]/*) p="${p#/cygdrive}"; d="${p:1:1}"; p="${d}:/${p:3}" ;;
+      /[A-Za-z]|/[A-Za-z]/*) d="${p:1:1}"; p="${d}:/${p:3}" ;;
+      /tmp|/tmp/*)
+        if [ -z "${H_TMPMIX:-}" ]; then h_tmpmix || return 1; fi
+        p="${H_TMPMIX%/}${p#/tmp}" ;;
+      /*) command -v cygpath >/dev/null 2>&1 || return 1; p="$(cygpath -m -- "$p" 2>/dev/null)"; [ -n "$p" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+    p="${p%/}"; case "$p" in [A-Za-z]:) p="${p}/" ;; esac
+    HM="${p,,}"
+  else
+    case "$p" in /private/var/*|/private/tmp|/private/tmp/*|/private/etc/*) p="${p#/private}" ;; esac
+    HM="$p"
+  fi
+}
+# h_physdir <existing absolute dir> -> HP: physical path, every symlink/junction component
+# resolved (changes the shell's directory; callers restore it).
+h_physdir() {
+  local p="$1" c first nf=0 IFS=/
+  case "$p" in [A-Za-z]:/*) first="${p:0:3}"; p="${p:3}" ;; /*) first=/; p="${p#/}" ;; *) return 1 ;; esac
+  builtin cd -P -- "$first" 2>/dev/null || return 1
+  case $- in *f*) nf=1 ;; esac; set -f
+  for c in $p; do
+    [ -n "$c" ] || continue
+    builtin cd -P -- "$c" 2>/dev/null || { [ "$nf" = 1 ] || set +f; return 1; }
+  done
+  [ "$nf" = 1 ] || set +f
+  HP="$PWD"
+}
+# h_trimdots <path> -> HT: trailing dots/spaces removed from each component; a
+# component of three or more dots only, or one that becomes empty, fails.
+h_trimdots() {
+  local p="$1" c out="" lead="" nf=0 IFS=/
+  case "$p" in /*) lead=/ ;; esac
+  case $- in *f*) nf=1 ;; esac; set -f
+  for c in $p; do
+    case "$c" in
+      ''|.|..) ;;
+      *[!.]*) while :; do case "$c" in *.|*' ') c="${c%?}" ;; *) break ;; esac; done
+              [ -n "$c" ] || { [ "$nf" = 1 ] || set +f; return 1; } ;;
+      *) [ "$nf" = 1 ] || set +f; return 1 ;;
+    esac
+    out="${out}${out:+/}${c}"
+  done
+  [ "$nf" = 1 ] || set +f
+  HT="${lead}${out}"
+}
+# h_canon <path> <cwd> -> sets HC_LEX (lexical, comparison form), HC_RES (resolved through
+# the deepest existing ancestor with `cd -P`: links, junctions and 8.3 short names are
+# followed; comparison form) and HC_FS (the resolved path as the filesystem and git want
+# it, original letter case). Returns 1 ("unresolvable") for: $ or backticks, \\?\ and
+# UNC prefixes, drive-relative C: / C:foo, any other ':' (ADS, PS drives), ~user, a short
+# name (~N) that does not exist, a Windows-form path where there is no cygpath. Relative
+# paths are joined onto <cwd> (the PAYLOAD cwd), never onto the hook's own directory.
+h_canon() {
+  local p="$1" c="${2:-}" anc rest r here
+  HC_LEX=""; HC_RES=""; HC_FS=""
+  case "$p" in ''|*'$'*|*'`'*) return 1 ;; esac
+  p="${p//\\//}"
+  case "$p" in
+    //*) return 1 ;;
+    [A-Za-z]:/*) h_win || return 1 ;;
+    [A-Za-z]:*) return 1 ;;
+    '~') p="${HOME}" ;;
+    '~/'*) p="${HOME%/}/${p#\~/}" ;;
+    '~'*) return 1 ;;
+    /*) ;;
+    *) c="${c//\\//}"
+       case "$c" in //*) return 1 ;; [A-Za-z]:/*) h_win || return 1 ;; /*) ;; *) return 1 ;; esac
+       p="${c%/}/${p}" ;;
+  esac
+  case "$p" in [A-Za-z]:/*) r="${p:2}" ;; *) r="$p" ;; esac
+  case "$r" in *:*) return 1 ;; esac
+  # Win32 drops trailing dots and spaces of every name ("x.txt." is x.txt).
+  if h_win; then h_trimdots "$p" || return 1; p="$HT"; fi
+  h_lexnorm "$p"; h_cmpform "${HL}" || return 1; HC_LEX="${HM}"
+  # Deepest existing directory on the RAW path (kernel/Cygwin semantics for "..").
+  anc="$p"; while [ "${#anc}" -gt 1 ] && [ "${anc%/}" != "${anc}" ]; do anc="${anc%/}"; done
+  case "$anc" in [A-Za-z]:) anc="${anc}/" ;; esac
+  rest=""
+  while [ ! -d "${anc}" ]; do
+    case "$anc" in /|[A-Za-z]:/) return 1 ;; */*) ;; *) return 1 ;; esac
+    rest="/${anc##*/}${rest}"; anc="${anc%/*}"
+    [ -n "$anc" ] || anc=/
+    case "$anc" in [A-Za-z]:) anc="${anc}/" ;; esac
+  done
+  # One component at a time: on MSYS/Cygwin `cd -P a/junction/b` leaves a junction in
+  # the MIDDLE of a path unresolved; stepping into each component resolves every one.
+  here="$PWD"
+  h_physdir "$anc" || { builtin cd -- "$here" 2>/dev/null; return 1; }
+  r="$HP"; builtin cd -- "$here" 2>/dev/null
+  if h_win; then case "${rest}/" in *'~'[0-9]*) return 1 ;; esac; fi
+  h_lexnorm "${r%/}${rest}"; HC_FS="${HL}"
+  h_cmpform "${HC_FS}" || return 1; HC_RES="${HM}"
+  return 0
 }
 
 # Journal reader that survives a torn or garbled line: it becomes {"k":"corrupt"}

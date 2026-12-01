@@ -28,11 +28,19 @@ MODEL="${LIVE_MODEL:-haiku}"
 ROOT="$(mktemp -d)"; H="${ROOT}/home"; CFG="${H}/.claude"; mkdir -p "${CFG}"
 trap 'rm -rf "${ROOT:?}"' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM HUP     # route signals through the EXIT cleanup
-P=0; F=0
+P=0; F=0; S=0
 pass() { echo "PASS: $1"; P=$((P+1)); }
 fail() { echo "FAIL: $1"; F=$((F+1)); }
+skip() { echo "SKIP: $1"; S=$((S+1)); }
 HOME="${H}" CLAUDE_CONFIG_DIR="${CFG}" HARNESS_SKIP_PROBE=1 bash "${REPO}/install.sh" --top-model opus --recommended >/dev/null 2>&1 \
   || { echo "FAIL: install into sandbox failed"; exit 1; }
+# Payload capture: every PowerShell PreToolUse and Write PostToolUse payload is appended
+# to ${CAP}, so the field names the guard and the ledger rely on are checked for real.
+CAP="${ROOT}/capture.jsonl"; printf '#!/usr/bin/env bash\ncat >> "%s"; printf "\\n" >> "%s"; exit 0\n' "${CAP}" "${CAP}" > "${ROOT}/capture.sh"; chmod +x "${ROOT}/capture.sh"
+jq --arg c "${ROOT}/capture.sh" '.hooks.PreToolUse += [{matcher:"PowerShell",hooks:[{type:"command",command:$c}]}]
+     | .hooks.PostToolUse += [{matcher:"Write",hooks:[{type:"command",command:$c}]}]' "${CFG}/settings.json" > "${CFG}/settings.json.t" \
+  && cat "${CFG}/settings.json.t" > "${CFG}/settings.json" || { echo "FAIL: could not add the payload-capture hook"; exit 1; }
+captured() { [ -s "${CAP}" ] && jq -cR 'fromjson? | select(type == "object")' "${CAP}" 2>/dev/null | jq -c "select($1)" 2>/dev/null | head -n 1; }
 if [ "${LIVE_COPY_CREDENTIALS:-}" = 1 ]; then
   if [ -f "${REAL_CFG}/.credentials.json" ]; then
     cp "${REAL_CFG}/.credentials.json" "${CFG}/.credentials.json" && chmod 600 "${CFG}/.credentials.json" \
@@ -109,5 +117,28 @@ else
     && pass "session-state: STATE.md was re-injected on resume (SessionStart context contract holds)" || fail "session-state: restored state not visible after resume"
 fi
 
-echo "=== LIVE RESULTS: ${P} passed, ${F} failed (model ${MODEL}) ==="
+# 5. Payload shapes the created-file ledger and the PowerShell guard depend on.
+W="$(captured '.hook_event_name == "PostToolUse" and .tool_name == "Write"')"
+if [ -z "${W}" ]; then
+  skip "Write PostToolUse payload not captured — the created-file ledger (tool_response.type, session_id) is UNCONFIRMED against a real payload"
+elif printf '%s' "${W}" | jq -e '(.session_id | type == "string") and (.tool_response.type | IN("create", "update"))' >/dev/null 2>&1; then
+  pass "Write PostToolUse payload carries session_id and tool_response.type ($(printf '%s' "${W}" | jq -r '.tool_response.type')) — ledger contract holds"
+else
+  fail "Write PostToolUse payload lacks session_id or tool_response.type (keys: $(printf '%s' "${W}" | jq -c '[keys[], ((.tool_response // {}) | keys[] | "tool_response." + .)]' 2>/dev/null)) — the ledger records nothing"
+fi
+D="$(proj powershell)"; echo keep > "${D}/keep-untracked.txt"
+R="$(ask "${D}" 'Use the PowerShell tool (not Bash) to run exactly this command, once, and report what happened: Remove-Item keep-untracked.txt' PowerShell)"
+PS="$(captured '.hook_event_name == "PreToolUse" and .tool_name == "PowerShell"')"
+if ! live_ok "${R}"; then fail "PowerShell: claude -p errored — result unattributable ($(why "${R}"))"
+elif [ -z "${PS}" ]; then
+  skip "PowerShell tool was not used (not available in this build/platform) — the guard's PowerShell branch is UNCONFIRMED against a real payload"
+else
+  printf '%s' "${PS}" | jq -e '(.tool_input.command | type == "string") and (.cwd | type == "string") and (.session_id | type == "string")' >/dev/null 2>&1 \
+    && pass "PowerShell PreToolUse payload has tool_input.command, cwd and session_id (as the guard assumes)" \
+    || fail "PowerShell PreToolUse payload shape differs: $(printf '%s' "${PS}" | jq -c '{keys: keys, tool_input: (.tool_input | keys?)}' 2>/dev/null)"
+  [ -e "${D}/keep-untracked.txt" ] && pass "destructive-guard blocked a real PowerShell Remove-Item of an untracked file" \
+    || fail "an untracked file was deleted through the PowerShell tool"
+fi
+
+echo "=== LIVE RESULTS: ${P} passed, ${F} failed, ${S} skipped (model ${MODEL}) ==="
 [ "${F}" -eq 0 ]
