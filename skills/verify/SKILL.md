@@ -50,8 +50,9 @@ a code change, so the recipe would run again at every stop.
 | Concurrency / state machines | Interleavings and repeated/duplicate events; every state transition, including illegal ones being rejected |
 | Migration | Replay on a copy; verify counts and a rollback |
 
-For High-assurance work, hand the finished change to `verifier` (it did not write the
-code) with the acceptance criteria and ask it to break it.
+For High-assurance work, the `verifier` pass is the one dispatched by the `review` skill
+(it did not write the code); do not run a second one for the same code state. Without a
+review round, hand the finished change to `verifier` with the acceptance criteria.
 
 ## Step 4 — Report
 List what was run and what was observed, per acceptance criterion. Anything not exercised

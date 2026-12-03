@@ -1263,3 +1263,30 @@ L="$(cd "$REPO" && awk 'FNR==1 && pend { print pf": "pl; pend=0 }
 L2="$(cd "$REPO" && { grep -nE '\$\{?TO\}?([^A-Za-z_]|$)' tests/live-hooks.sh bench/run.sh; grep -nE 'CLAUDE_CONFIG_DIR=[^ ]* +[^#]*claude -p' tests/live-hooks.sh bench/run.sh | grep -v 'h_run_bounded [0-9][0-9]* claude -p'; })"
 nb="$(cd "$REPO" && cat tests/live-hooks.sh bench/run.sh | grep -c 'h_run_bounded [0-9][0-9]* claude -p')"
 [ -z "$L" ] && [ -z "$L2" ] && [ "$nb" -ge 2 ] && pass "T47b every hardcoded 'timeout N' has a fallback; live-hooks and bench run claude through h_run_bounded (bounded without timeout/gtimeout)" || fail "T47b unbounded: $L $L2 (bounded calls: $nb)"
+
+# ---------------------------------------------------------------- T48 harness review-snapshot
+new_env
+cd "$PROJ" || exit 1
+echo 'print("edited")' > app.py; echo new > fresh.txt; echo '*.log' > .gitignore; echo noise > x.log
+head0="$(git rev-parse HEAD)"; idx0="$(git ls-files -s | md5sum)"
+SNAP="$(bash "$CLI" review-snapshot)"
+echo 'print("again")' >> app.py; echo late > late.txt
+D48="$(bash "$CLI" review-snapshot diff "$SNAP")"
+st1="$(git status --porcelain)"
+[ "$(git cat-file -t "$SNAP" 2>/dev/null)" = tree ] && git show "$SNAP:app.py" | grep -q edited && git show "$SNAP:fresh.txt" | grep -q new && ! git ls-tree -r --name-only "$SNAP" | grep -q 'x.log' \
+  && pass "T48a snapshot captures an unstaged edit and an untracked file, honours .gitignore" || fail "T48a snapshot content wrong ($SNAP)"
+printf '%s' "$D48" | grep -q 'late.txt' && printf '%s' "$D48" | grep -q '+print("again")' && ! printf '%s' "$D48" | grep -q 'fresh.txt' && ! printf '%s' "$D48" | grep -Eq '^[-+].*edited' \
+  && pass "T48b diff <id> shows only changes made after the snapshot" || fail "T48b diff wrong: $D48"
+[ "$head0" = "$(git rev-parse HEAD)" ] && [ "$idx0" = "$(git ls-files -s | md5sum)" ] && [ -z "$(git diff --cached --name-only)" ] && [ -z "$(git stash list)" ] \
+  && [ "$(git status --porcelain | grep -c 'fresh.txt')" = 1 ] && git status --porcelain | grep -q '^?? fresh.txt' \
+  && pass "T48c real HEAD, index and stash untouched; untracked files stay untracked" || fail "T48c repo state changed by review-snapshot"
+bash "$CLI" review-snapshot >/dev/null; st2="$(git status --porcelain)"; bash "$CLI" review-snapshot >/dev/null
+[ "$st2" = "$(git status --porcelain)" ] && pass "T48d git status --porcelain identical before/after snapshot" || fail "T48d status changed"
+( cd "$SANDBOX" && mkdir -p nogit48 && cd nogit48 && GIT_CEILING_DIRECTORIES="$SANDBOX" bash "$CLI" review-snapshot >/dev/null 2>"$SANDBOX/e48" ); rc=$?
+[ "$rc" != 0 ] && grep -q 'git repository' "$SANDBOX/e48" && ! bash "$CLI" review-snapshot diff nosuchid >/dev/null 2>"$SANDBOX/e48b" && grep -q 'nosuchid is not a snapshot id' "$SANDBOX/e48b" \
+  && pass "T48e clear error outside a git repo and for an unknown id" || fail "T48e error handling rc=$rc"
+mkdir -p "$SANDBOX/zc48" && ( cd "$SANDBOX/zc48" && git init -q && echo a > a && bash "$CLI" review-snapshot | grep -Eq '^[0-9a-f]{40}$' ) \
+  && pass "T48f works in a repo with zero commits" || fail "T48f zero-commit repo"
+# T48g: a tracked file that now matches an ignore rule stays in the snapshot (temp index seeded from HEAD)
+mkdir -p "$SANDBOX/ti48" && ( cd "$SANDBOX/ti48" && git init -q && git config user.email t@t && git config user.name t && echo old > x.log && git add x.log && git commit -qm c   && echo '*.log' > .gitignore && echo new > x.log && echo n > fresh.txt && T48="$(bash "$CLI" review-snapshot)"   && git show "$T48:x.log" | grep -q new && git diff HEAD "$T48" | grep -q '^+new' && git diff HEAD "$T48" | grep -q 'fresh.txt' && [ -z "$(git diff --cached --name-only)" ] )   && pass "T48g tracked-but-now-ignored file is in the snapshot with its change; full-review diff HEAD..id includes untracked files" || fail "T48g tracked-but-ignored file missing from snapshot"
+cd "$REPO" || exit 1

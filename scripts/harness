@@ -8,6 +8,7 @@
 #   harness lessons add|list|propose  the lesson ledger behind the `learn` skill
 #   harness codex-review <class> ...  read-only cross-vendor review via `codex exec` (toggle-gated)
 #   harness undo [session-id]         show how to restore the checkpoint taken at session start
+#   harness review-snapshot [diff <id>]  snapshot id of the working tree incl. untracked files; `diff <id>` = changes since it
 #   harness doctor                    is everything installed and live?
 #   harness off | on                  kill switch for all workflow hooks
 set -u
@@ -195,6 +196,32 @@ ${prompt}"
   rm -f "${out}" "${out}.log" "${out}.prompt"
 }
 
+cmd_snapshot() {
+  # harness review-snapshot [diff <id>]: a tree id of the working tree (tracked, modified and
+  # untracked non-ignored files; tracked files stay even if now ignored) built in a temporary index seeded from HEAD; the real index, tree, stash and HEAD are untouched.
+  H_CWD="${PWD}"; local root; root="$(git -C "${H_CWD}" rev-parse --show-toplevel 2>/dev/null)" \
+    || { echo "harness: review-snapshot needs a git repository (not inside one: ${PWD})" >&2; exit 1; }
+  local mode="snap" id=""
+  case "${1:-}" in
+    "") ;;
+    diff) mode="diff"; id="${2:-}"; [ -n "${id}" ] || { echo "usage: harness review-snapshot [diff <id>]" >&2; exit 1; } ;;
+    *) echo "usage: harness review-snapshot [diff <id>]" >&2; exit 1 ;;
+  esac
+  if [ "${mode}" = "diff" ]; then
+    [ "$(git -C "${root}" cat-file -t "${id}" 2>/dev/null)" = "tree" ] || { echo "harness: ${id} is not a snapshot id (tree) in this repository" >&2; exit 1; }
+  fi
+  local tdir tree; tdir="$(mktemp -d)" || exit 1
+  tree="$(cd "${root}" && { git rev-parse -q --verify HEAD >/dev/null 2>&1 && GIT_INDEX_FILE="${tdir}/index" git read-tree HEAD >/dev/null 2>&1 || true; } && GIT_INDEX_FILE="${tdir}/index" git add -A -- . >/dev/null 2>&1 && GIT_INDEX_FILE="${tdir}/index" git write-tree 2>/dev/null)"
+  rm -rf "${tdir}"
+  [ -n "${tree}" ] || { echo "harness: could not snapshot the working tree" >&2; exit 1; }
+  if [ "${mode}" = "snap" ]; then
+    git -C "${root}" update-ref "refs/harness/snapshots/${tree}" "${tree}" 2>/dev/null   # keeps it from being garbage-collected
+    echo "${tree}"
+  else
+    git -C "${root}" diff "${id}" "${tree}"
+  fi
+}
+
 cmd_undo() {
   local sid="${1:-}"; local root; root="$(h_root)"
   if [ -z "${sid}" ]; then
@@ -246,8 +273,9 @@ case "${1:-}" in
   lessons)       shift; cmd_lessons "$@" ;;
   codex-review)  shift; cmd_codex "$@" ;;
   undo)          shift; cmd_undo "$@" ;;
+  review-snapshot) shift; cmd_snapshot "$@" ;;
   doctor)        cmd_doctor ;;
   off)           mkdir -p "${H_DIR}"; touch "${H_DIR}/off"; echo "workflow hooks disabled (harness on to re-enable)" ;;
   on)            rm -f "${H_DIR}/off"; echo "workflow hooks enabled" ;;
-  *)             sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *)             sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

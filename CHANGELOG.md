@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — review budget
+
+Replaces the uncapped write -> full audit -> broad rewrite -> full audit loop. Design is
+settled with the auditor while it is still a one-page brief (High: always; Standard: risky
+parts; max 2 rounds, `VERDICT: AGREE|OBJECT`), the code is built once and audited fully once,
+fixes are minimal patches, and later rounds are delta re-checks against a snapshot. Hard cap:
+3 auditor rounds on code per task (`Review rounds: n/3`).
+- `routing-rules.md`: Standard/High rows, autonomy "criteria are met" definition, new
+  "Review budget" section (flow, cap, precedence over the full Audit Standard).
+- `skills/plan` (design brief + gate), `skills/review` (brief as input, one batch with
+  severities, snapshot, minimal-patch rule, delta re-check, cap), `skills/audit` (round
+  check, delta target, precedence), `agents/architect.md` (design review and delta re-check
+  request types). `STANDARD.md` is unchanged.
+- `harness review-snapshot [diff <id>]`: immutable tree id of the working tree including
+  untracked files, built in a temporary index (real index, tree, stash and HEAD untouched).
+- Tests T48a-f.
+- Token discipline (from a 14-day transcript measurement: large tool results re-billed every
+  later turn): executor/verifier context-discipline rule (grep first, read ranges, no
+  re-reads, long output to a log file, show exit code + last ~40 lines); architect, scout
+  and oracle drop "your context is disposable"/"be exhaustive" for search-first, ranges,
+  `file:line`; architect reply cap ~60 lines except full audits.
+- `routing-rules.md`: delegate only to the five agents (never built-in Explore, general-purpose
+  or Plan); executor stays sonnet, opus only after a sonnet failure on the same spec or when
+  the architect plan marks the step; one coherent change per executor spawn (batching rule in
+  `plan` and `review`); one verifier pass per code state (the `review` dispatch; `verify` skill
+  made consistent); `/compact` is suggested by relevance (finished feature, new direction),
+  not at ~70% context; the `[context: ~N%]` meter is information only (hook unchanged).
+- Design brief lives in `.claude/harness/BRIEF.md`; STATE.md keeps short pointer lines (< 2 KB)
+  because session-state.sh re-injects only the first 2000 bytes of STATE.md on resume.
+- Repro in a verifier/executor (never the main thread), handed to the fixing executor.
+
 ## Unreleased — fixes from the Codex cross-vendor design review
 
 Codex (`harness codex-review plan`, gpt-6.1-sol, codex-cli 0.162.1, Windows) reviewed the
