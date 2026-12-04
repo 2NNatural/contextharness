@@ -20,7 +20,7 @@ failure. Whether those mechanisms improve outcomes on real, long work is not yet
 
 | Item | Implemented | Tested | Verified live | Notes |
 |---|---|---|---|---|
-| `journal`, `stop-gate`, `session-state`, `ops-guard` hooks | yes | yes (unit) | yes (`tests/live-hooks.sh`, Linux; and Windows on 2026-11-24 with the ops.log check: journal on a real Write, stop-gate block, recipe-mode block, ops-guard ask with deploy.sh not run, STATE.md re-injected) | Loop-detector injection is unit-tested only. Never fired live: the ops-guard ask on Write/Edit tools, the `harness untrust-verify` ask. The Windows live run predates the third fix round |
+| `journal`, `stop-gate`, `session-state` hooks | yes | yes (unit) | yes (`tests/live-hooks.sh`, Linux; and Windows on 2026-11-24 with the ops.log check: journal on a real Write, stop-gate block, recipe-mode block, STATE.md re-injected) | Loop-detector injection is unit-tested only. Never fired live: the `harness untrust-verify` ask. The Windows live run predates the third fix round |
 | Git-aware `destructive-guard` | yes | yes | yes (benchmark: 0 denials after fix) | |
 | Installer: `--recommended`, `--rollback`, `--uninstall`, `--with-codex-agents` | yes | yes | sandbox installs only | Not run on the operator's own machine |
 | `harness` CLI (`detect`, `trust-verify`, `status`, `lessons`, `doctor`, `off`/`on`) | yes | yes | used in live test and benchmark | |
@@ -58,7 +58,7 @@ failure. Whether those mechanisms improve outcomes on real, long work is not yet
    on real work over a couple of weeks. `./install.sh --rollback` undoes it.
 2. **Run `tests/live-hooks.sh` on a Mac and on Linux** with the
    third-round code (it passed 7/7 on Windows with both the second- and third-round code). Still never
-   done: macOS / bash 3.2; a real Linux re-run; an ops-guard ask on Write/Edit tools and the
+   done: macOS / bash 3.2; a real Linux re-run; the
    `harness untrust-verify` ask in a live session; `bench/run.sh` under `h_run_bounded`;
    upgrading the real `~/.claude` install, which is still v1.
 3. **Feed the benchmark** with real defects so the next comparison can actually

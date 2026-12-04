@@ -19,7 +19,7 @@
 | Audit Standard | ✅ Done | lives in `routing-rules.md`, installed into `~/.claude/CLAUDE.md`; `architect.md` carries a summary as degrade path |
 | `/audit` skill | ✅ Done, not live-tested | runtime `awk` extraction, ≤8-scout liveness fan-out, read-only `architect` verdict, hard gate on the four required lists |
 | Interface inventory template | ✅ Done | `templates/INTERFACES.md`, installed only via standalone `--init-inventory` |
-| v2 workflow hooks (journal, stop-gate, session-state, ops-guard) | ✅ Done, unit-tested + live-tested | opt-in via `--recommended` / `--with-workflow-hooks` |
+| v2 workflow hooks (journal, stop-gate, session-state) | ✅ Done, unit-tested + live-tested | opt-in via `--recommended` / `--with-workflow-hooks` |
 | Skills plan / verify / review / learn / parallel, `verifier` agent, `harness` CLI | ✅ Done | skills are prose (not unit-testable); CLI is tested |
 | Codex review wrapper (`harness codex-review`) | ✅ Done, live-tested | all four tiers ran live on Windows (codex-cli 0.162.1): `review`/`plan` 2026-11-23 (stdin path, 73 KB), `security`/`judgment --yes` (gpt-6-astra) and the fallback retry 2026-11-24; review quality not measured |
 | Benchmark suite (`bench/`) | ✅ Done | 6 tasks; near ceiling for strong models — needs harder tasks |
@@ -34,7 +34,7 @@ Claude Code and Codex capabilities, audit v1, baseline, redesign, implement, tes
 benchmark. Full detail: [CHANGELOG.md](CHANGELOG.md), [docs/](docs/).
 
 ### Built
-- Hooks: `journal`, `stop-gate`, `session-state`, `ops-guard`; `destructive-guard` made git-aware.
+- Hooks: `journal`, `stop-gate`, `session-state`; `destructive-guard` made git-aware.
 - Skills: `plan`, `verify`, `review`, `learn`, `parallel`; Audit Standard moved into `skills/audit/STANDARD.md`.
 - Agent: `verifier`. CLI: `scripts/harness`. Config: `config/codex-tiers`. Portable core: `codex/AGENTS.block.md`.
 - Installer: `--recommended`, `--rollback`, `--uninstall`, `--with-codex-agents`, `CLAUDE_CONFIG_DIR`, versioned backups.

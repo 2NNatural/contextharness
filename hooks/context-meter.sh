@@ -44,11 +44,21 @@ BANDS="70 80 90"
   for b in $BANDS; do [ "$pct" -ge "$b" ] && current="$b"; done
 
   state_dir="${TMPDIR:-/tmp}/claude-context-meter"
-  mkdir -p "$state_dir" 2>/dev/null
-  safe_id="$(printf '%s' "${session_id:-nosession}" | tr -c 'A-Za-z0-9._-' '_')"
+  [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null
+  if shopt -q globasciiranges && ! shopt -q nocasematch && [[ ${session_id:-nosession} != *[!A-Za-z0-9._-]* ]]; then
+    safe_id="${session_id:-nosession}"   # nothing for tr to change
+  else
+    safe_id="$(printf '%s' "${session_id:-nosession}" | tr -c 'A-Za-z0-9._-' '_')"
+  fi
   state_file="${state_dir}/${safe_id}.band"
   prev=0
-  [ -f "$state_file" ] && prev="$(cat "$state_file" 2>/dev/null)"
+  if [ -f "$state_file" ]; then
+    # builtin read; same result as "$(cat file)": trailing LFs dropped, CR kept. A NUL
+    # (read stops there, returns 0) falls back to cat.
+    IFS= read -r -d '' prev <"$state_file"
+    # (a CR also goes to cat: MSYS pipes turn CRLF into LF, a file read does not)
+    if [ $? -eq 0 ] || [[ $prev == *$'\r'* ]]; then prev="$(cat "$state_file" 2>/dev/null)"; else prev="${prev%"${prev##*[!$'\n']}"}"; fi
+  fi
   case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
 
   if [ "$current" -gt "$prev" ]; then

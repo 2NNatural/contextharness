@@ -220,13 +220,11 @@ cmd_doctor() {
   grep -qxF '<!-- model-harness:start -->' "${CLAUDE_DIR}/CLAUDE.md" 2>/dev/null && good "core rules block installed ($(awk '/model-harness:start/{f=1} f{n+=length($0)+1} /model-harness:end/{f=0} END{print n}' "${CLAUDE_DIR}/CLAUDE.md") bytes always loaded)" || bad "core rules block missing from CLAUDE.md"
   local a; for a in scout executor verifier architect oracle; do [ -f "${CLAUDE_DIR}/agents/${a}.md" ] || bad "agent ${a} not installed"; done
   local h s="${CLAUDE_DIR}/settings.json"
-  for h in journal stop-gate session-state ops-guard destructive-guard context-meter; do
+  for h in journal stop-gate session-state destructive-guard context-meter; do
     if [ -x "${CLAUDE_DIR}/hooks/${h}.sh" ] && grep -q "${h}.sh" "${s}" 2>/dev/null; then good "hook ${h}: installed and registered"
     elif [ -x "${CLAUDE_DIR}/hooks/${h}.sh" ]; then bad "hook ${h}: script present but NOT registered in settings.json"
     else echo "  off   hook ${h}: not installed (./install.sh --recommended enables it)"; fi
   done
-  if grep -q 'ops-guard.sh' "${s}" 2>/dev/null && command -v jq >/dev/null 2>&1 && ! jq -e '[.hooks.PreToolUse[]? | select(any(.hooks[]?; (.command // "") | contains("ops-guard.sh"))) | (.matcher // "")] | any(test("Write"))' "${s}" >/dev/null 2>&1; then
-    bad "hook ops-guard: registered without Write/Edit, so edits to the off switch and trust list are not checked (re-run ./install.sh)"; fi
   if grep -q 'destructive-guard.sh' "${s}" 2>/dev/null && command -v jq >/dev/null 2>&1 && ! jq -e '[.hooks.PreToolUse[]? | select(any(.hooks[]?; (.command // "") | contains("destructive-guard.sh"))) | (.matcher // "")] | any(test("PowerShell"))' "${s}" >/dev/null 2>&1; then
     bad "hook destructive-guard: registered for Bash only, so deletes through the PowerShell tool are not checked (re-run ./install.sh)"; fi
   if grep -q 'destructive-guard.sh' "${s}" 2>/dev/null && command -v jq >/dev/null 2>&1 && ! jq -e '[.hooks.PreToolUse[]?.hooks[]? | select((.command // "") | contains("destructive-guard.sh"))] | length > 0 and all(.onFailure == "block" and (.timeout // 0) > 0)' "${s}" >/dev/null 2>&1; then

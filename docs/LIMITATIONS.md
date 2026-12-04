@@ -7,6 +7,10 @@
   code* was executed after the last change. It catches "edited and declared done without
   running anything"; it does not prove the right thing was run. Recipe mode is as good as
   the project's `verify.sh`.
+- The stop-gate's session state files (baseline, dirty0, root, verified, blocks) live in a
+  directory the model's own shell can write and have no integrity check. Since ops-guard was
+  removed, nothing asks before they are edited. The gate is a tripwire against forgetting to
+  verify, not protection against deliberate tampering.
 - The recipe is written by an agent. It is protected against being weakened after it is
   trusted, not against being weak when first written. Read `VERIFY.md` once per project if
   the stakes are high.
@@ -81,7 +85,7 @@
   `harness untrust-verify`.
 
 **Safety hooks are tripwires, not a sandbox**
-- `ops-guard` and `destructive-guard` match the leading words of shell commands. Indirection
+- `destructive-guard` matches the leading words of shell commands. Indirection
   defeats them: a wrapper script with an innocent name, `eval`, a Makefile target called
   `ship`, or an MCP tool that deploys. Tools exposed through MCP servers (merging a PR,
   sending email) are covered by Claude Code's own permission prompts, not by these hooks.
@@ -114,7 +118,7 @@
   than 20,000 entries). The scan does not look inside `node_modules`, `.venv` or `venv`.
   Files marked assume-unchanged or skip-worktree are never "clean". Ignored local data
   that is not named like a credential (databases, caches with value) can still be
-  deleted. Known gaps in the credential names (SECRET_RE is shared with ops-guard and
+  deleted. Known gaps in the credential names (SECRET_RE is shared with journal and
   unchanged): `*.key`, `*.pfx`, `.git-credentials` and similar are not recognised.
 - `destructive-guard` canonicalises every target before judging it: backslashes,
   `C:/`, `/c/`, letter case (lower-cased on Windows), `..`, 8.3 short names, symlinks and
@@ -245,61 +249,10 @@
 - `git worktree remove --force`, `git worktree prune`, `git checkout -- .`,
   `git reset --hard`, `git restore` and `git stash drop` are not guarded, and neither is
   truncation by redirection (`: > file`).
-- `ops-guard` recognises:
-  - common global options (`git -C/-c`, `kubectl/helm -n/--context`);
-  - wrappers with their option operands (`env -u X`, `sudo -u u`, `nice -n N`,
-    `timeout [-k N] N`, `npx`, `xargs -n N`), also inside `( … )`;
-  - quoted command words;
-  - the string of `bash -c '…'`, `sh -c "…"`, `bash --norc -c '…'` and `bash -c $'…'`.
-
-  It is not a shell parser: unusual option orders, `bash -c` strings that span lines or
-  contain escaped quotes, and `eval` still evade it. `… | xargs harness` (subcommand from
-  input) asks; other commands fed through xargs are judged by their literal words only.
-- Writes to `~/.claude/harness/off`, `…/trust` (in any letter case) or `…/harness/state/…`
-  through the Write/Edit/MultiEdit/NotebookEdit tools ask. This needs ops-guard registered
-  with the wider matcher: `./install.sh` (plain or with hook flags) upgrades an existing
-  registration, and `harness doctor` warns about an old one. Writes through any other
-  mechanism (an MCP tool, a script) do not ask.
-- Shell writes to the gate's own session state also do not ask. `echo 0 > …/state/<sid>/blocks.p1`
-  or `cp x …/state/<sid>/verified` can reset the block budget or fake a pass. The off
-  switch and the trust list are checked in Bash commands; the state directory is not,
-  because reading `verify.last` there is routine.
-- Edit-tool writes are matched by path suffix (`…/harness/off`, `…/harness/trust`), so a
-  Write to a project's own `docs/harness/off.md` does not ask (`docs/harness/off` itself
-  does). Shell commands are matched by substring, so `cat docs/harness/off.md` still asks.
-  Any `cd` word in a command that runs `harness trust-verify`
-  (even in a comment) asks.
-- `ops-guard` precision rules, and what they let through:
-  - `grep`/`rg`/`egrep`/`fgrep`/`awk`/`sed`: the first plain argument is the pattern or
-    script and is not judged as a path (`grep -rn credentials src` is quiet); with `-e` or
-    `--regexp` every plain argument is a file. File operands, `-f FILE` values and `cat`
-    are still checked. An option that takes a value (`-A 3`, `-m 5`) before the pattern
-    makes the value look like the pattern, which only ever skips a word that is not a secret path.
-  - Deploy/release/publish/prod/production/migrate in script paths, npm/pnpm/yarn/bun
-    scripts, make/just/task targets and `bash script` names match whole tokens (split at
-    `- _ . : /`), so `reproduce`, `product-docs`, `publisher-test` are quiet while `build:prod`
-    and `test-production-config` ask. `deploy`/`release` followed by notes, docs, check,
-    dry, plan, test, lint … (`release-notes.sh`, `deploy-check`) does not count.
-  - `clean`/`flush` ask only for database tasks: `db:drop|reset|flush|clean|purge`,
-    `manage.py flush` (also `python manage.py flush`), `flyway clean`. `rake clean`,
-    `rails assets:clean` are quiet; `manage.py sqlflush` only prints SQL and is quiet.
-    `bundle exec rake db:drop` is not recognised (wrapper not understood).
-  - Known gaps shared with `main` (not fixed): `py -3 manage.py flush`, `python -m django flush`,
-    `poetry run` / `uv run` `manage.py`, `bundle exec rake db:drop`, `redis-cli FLUSHDB`,
-    `dropdb`, `python deploy.py` / `node deploy.js` / `source deploy.sh` (only the script
-    runner forms `./x.sh`, `bash x.sh`, make/just/task and npm/pnpm/yarn/bun are judged),
-    `sort`/`nl`/`cut`/`diff`/`tar` on `.env`, and `grep x<.env` (redirection without a space).
-  - Run-target names are also split at backslashes, camelCase and letter/digit boundaries
-    (`deployProd.sh`, `deploy2.sh`, `C:\proj\deploy.sh`); `deployment`, `redeploy`,
-    `predeploy`, `postdeploy` count as deploy. The notes/docs/check/plan/test/lint/dry
-    exemption holds only when EVERY token after deploy/release is harmless
-    (`deploy-notes-and-ship` still asks). `grep -nf .env`, `--file=.env`,
-    `sed --expression=p .env` and `rg --files .env` are judged as credential reads.
-  - A bare `env`/`printenv` always asks, including `env | grep X`: segments are judged
-    without their pipeline neighbours.
-- An existing ops-guard registration written in another path form (e.g.
-  `~/.claude/hooks/ops-guard.sh` instead of the absolute path) is not recognised by the
-  installer. The upgrade then adds a second entry, so ops-guard runs twice on Bash and Read.
+- No hook asks before deploys, publishes, infrastructure changes, force-pushes, pushes to main,
+  destructive database commands or credential reads, or before `harness off` / re-trusting a
+  verify recipe. The retired ask-hook that did this was removed; those lines are now only
+  instructions in the routing rules.
 - `harness untrust-verify` rewrites the trust file through a temp file and `mv`. A
   `trust-verify` running at the same moment can lose its line, and a symlinked trust file
   becomes a regular file.
@@ -354,7 +307,6 @@
   model on 2026-11-24: "LIVE RESULTS: 7 passed, 0 failed". That run used the round-2 code;
   it was repeated on the final round-3 code with the same result. Both went through `h_run_bounded`.
 - Never exercised live:
-  - an ops-guard ask on the Write/Edit tools;
   - the `harness untrust-verify` ask;
   - `bench/run.sh` under `h_run_bounded`.
 - macOS (bash 3.2, BSD tools) has never been run. Its known portability hazards (negative

@@ -30,7 +30,7 @@ skills (loaded on demand)          agents (isolated contexts)        hooks (dete
    plan      sharpen + criteria       scout     haiku  read           journal      record edits/commands/failures
    verify    prove it works           executor  sonnet write          stop-gate    block "done" without verification
    review    non-author review        verifier  sonnet break it       session-state restore task state on resume/compact
-   audit     seam-level standard      architect opus   design/review  ops-guard    ask before deploy/publish/secrets
+   audit     seam-level standard      architect opus   design/review                 
    learn     mistake → prevention     oracle    top    huge context   destructive-guard (v1)
    parallel  worktree fan-out                                         context-meter     (v1)
    routing-refresh (v1)
@@ -104,8 +104,9 @@ of an unverified assumption about a plugin subagent.
 ## Security
 
 Least privilege by role (only executor writes; verifier runs but cannot edit),
-`destructive-guard` (v1), `ops-guard` (asks before deploy/publish/infra/force-push/secret
-access; in unattended sessions an "ask" is a refusal), untrusted verify recipes never
+`destructive-guard` (v1; the ask-before-deploy hook was later removed, so deploy, publish and
+credential rules are instructions only, and rows below that mention "the retired ask-hook" are
+history), untrusted verify recipes never
 auto-run, external skills/plugins are reviewed before install (core rule), and every hook
 is honest about being a tripwire against accidents rather than a sandbox.
 
@@ -116,7 +117,7 @@ find how it would fail in practice. Material findings and what was done:
 
 | Finding | Resolution |
 |---|---|
-| The agent could weaken `verify.sh` and re-trust it | Trust stored outside the project; a changed recipe is not honoured; re-trust asks the operator (`ops-guard`), also behind wrappers such as `timeout`, `env -u` or `xargs` since the third round (indirection such as `eval` or a script still evades it); tested (T37p, T38g, T38p); strengthened after the Codex review (F3, F4, N1) |
+| The agent could weaken `verify.sh` and re-trust it | Trust stored outside the project; a changed recipe is not honoured; re-trust asks the operator (`the retired ask-hook`), also behind wrappers such as `timeout`, `env -u` or `xargs` since the third round (indirection such as `eval` or a script still evades it); tested (T37p, T38g, T38p); strengthened after the Codex review (F3, F4, N1) |
 | "Something ran after the edit" is satisfied by `ls` | Only commands that run code count; listing, reading, moving and git bookkeeping do not (T36a, T37e) (quoted/`env` forms since F10) |
 | Edits made via the shell were invisible | Change detection from git status, not tool events; a shell command that may write also arms the gate (F2) |
 | A per-session block budget dies on the first hard task of a long-lived thread | Budget is per operator request (T37d) |
@@ -127,7 +128,7 @@ find how it would fail in practice. Material findings and what was done:
 | Loop detector false-fires in red-green cycles | Count resets on any edit; keyed per agent (T36d) |
 | Parallel subagents racing on state | Append-only single-line journal entries; counts derived at read time; torn lines tolerated (F9) |
 | Stale STATE.md injected into unrelated work | One-line pointer on fresh start, content only on resume/compaction, 7-day freshness, 2 KB cap (T39) |
-| ops-guard gaps (script names, push to main, Read tool) and false positives | Added; matches the leading words of each command segment (and of `bash -c` strings), ignores heredoc bodies (T38, T41j) |
+| the retired ask-hook gaps (script names, push to main, Read tool) and false positives | Added; matches the leading words of each command segment (and of `bash -c` strings), ignores heredoc bodies (T38, T41j) |
 | Destructive guard blocks every in-project delete | Now blocks only what git cannot restore, except that ignored build output is allowed (see LIMITATIONS) (T41) |
 | `learn` could author auto-executed hooks | `learn` may not touch hooks, trust or global rules |
 | No kill switch, no hook self-test | `harness off`, `harness doctor`, `tests/live-hooks.sh` |
@@ -147,7 +148,7 @@ but a residue remains, listed in LIMITATIONS.md.
 |---|---|---|---|
 | F1 installer `head -n -5` aborts on macOS | Confirmed (static) | awk pruning; portability lint (T46a, T47a) | resolved (macOS not run) |
 | F2 shell-only edits skip the gate | Confirmed | journal marks commands that may write (`w`), matched anywhere at a word boundary outside quotes (`for … do`, `find -exec`, `(…)`, `env X=1`, `bash -c`) (T37t/u, T36h) | resolved in git; deliberately liberal (false "yes" documented); outside git shell writes do not arm the gate (documented) |
-| F3 `trust-verify <other dir>` bypasses the re-trust check | Confirmed | ops-guard resolves the target project; an argument naming another project, or a `cd` anywhere (subshell, braces, `bash -c`), asks; only real `harness trust-verify` invocations are checked, found after the same wrapper skipping as every other command (T38j, T38p) | resolved for literal and wrapped forms; `eval`/wrapper scripts documented |
+| F3 `trust-verify <other dir>` bypasses the re-trust check | Confirmed | the retired ask-hook resolves the target project; an argument naming another project, or a `cd` anywhere (subshell, braces, `bash -c`), asks; only real `harness trust-verify` invocations are checked, found after the same wrapper skipping as every other command (T38j, T38p) | resolved for literal and wrapped forms; `eval`/wrapper scripts documented |
 | F4 changed recipe silently downgraded to weak mode | Confirmed | a modified trusted recipe, or one DELETED during the session, blocks once, then releases as UNVERIFIED; weak evidence never counts for it; `harness untrust-verify` for a deliberate removal; a session that starts on a branch without the recipe is in weak mode (T37s, T37z, T37zk, T40j) | resolved; one trusted hash per project (branches with different recipes read "changed", documented) |
 | F5 `cd x && rm y` resolved against the wrong directory | Confirmed | literal `cd`/`pushd` tracked, also after `VAR=value`, `{`, `then`, `do`, `else`, `!`; an unknown target blocks, and so does any relative `cd` after a non-empty `CDPATH` set or exported earlier in the command; a leading `cd "$(git rev-parse --show-toplevel)"` is the repository root (T41k, T41m, T41o) | mitigated — `cd` in other positions documented |
 | F6 ignored files treated as recoverable | Partly (deliberate for build output) | ignored credential files, and credential-named files inside a wholly ignored directory (bounded scan), are not recoverable (T41l, T41n) | mitigated — scan bound and non-credential data documented |
@@ -155,11 +156,11 @@ but a residue remains, listed in LIMITATIONS.md.
 | F8 edits during the recipe certified | Confirmed (low) | pre-run fingerprint recorded; changed tree re-verified next stop; outside git the journal-known files' content is fingerprinted (T37x, T37zd) | resolved in git; mitigated outside git (files unknown to the journal documented) |
 | F9 torn journal line disables the gate | Confirmed | tolerant reader; corrupt records count as activity, and outside git as a change (T36g, T37v, T37ze) | resolved |
 | F10 `"ls"` / `env ls` count as evidence | Partly (weak mode is coarse by design) | quotes stripped; wrappers (also `xargs`) and their option operands skipped; the closing words `fi`/`done`/`esac`/`}` are not evidence (T36f, T36i, T36j) | resolved for the listed forms |
-| F11 `git -C`, `env`, `kubectl -n` bypass ops-guard | Confirmed | global options normalised; wrappers consume their option operands (`nice -n 5`, `env -u X`, `sudo -u u`, `timeout -k 5 60`) (T38k, T38r) | mitigated — not a shell parser, documented |
+| F11 `git -C`, `env`, `kubectl -n` bypass the retired ask-hook | Confirmed | global options normalised; wrappers consume their option operands (`nice -n 5`, `env -u X`, `sudo -u u`, `timeout -k 5 60`) (T38k, T38r) | mitigated — not a shell parser, documented |
 | F12 Windows backslash paths bypass secret reads | Confirmed | paths normalised before matching (T38l) | resolved |
 | F13 no `timeout` binary = unbounded recipe; CLI ignores `gtimeout` | Confirmed | portable watchdog `h_run_bounded`; its KILL stage is no longer cancelled; the `timeout` path adds `-k 5` when supported (T37y, T40h, T37zh, T37zi) | resolved (descendant kill verified on Windows only; background processes left by a *successful* run are not stopped, documented) |
 | F14 large Codex prompts exceed argv limits | Confirmed (40 KB fails on Windows) | prompt sent on stdin (`codex exec … -`) (T40g) | resolved — ran live on Windows (73 KB prompt, `review` tier, codex-cli 0.162.1, 2026-11-23); by 2026-11-24 all four tiers and the fallback retry had run live |
-| F15 `harness off` via the CLI is not gated | Confirmed | ops-guard asks on `harness off` and `harness untrust-verify`, also quoted, wrapped (`xargs`, `( … )`) or inside `bash -c '…'` / `bash --norc -c $'…'`, and on Write/Edit/MultiEdit/NotebookEdit of `harness/off`, `harness/trust` (any letter case) or `harness/state/…`; every ask is logged to `ops.log` (T38m–o, T38q, T38s, T34g, T34h) | mitigated — writes by other mechanisms (and shell writes to the state directory) documented; the Write/Edit ask never fired live |
+| F15 `harness off` via the CLI is not gated | Confirmed | the retired ask-hook asks on `harness off` and `harness untrust-verify`, also quoted, wrapped (`xargs`, `( … )`) or inside `bash -c '…'` / `bash --norc -c $'…'`, and on Write/Edit/MultiEdit/NotebookEdit of `harness/off`, `harness/trust` (any letter case) or `harness/state/…`; every ask is logged to `ops.log` (T38m–o, T38q, T38s, T34g, T34h) | mitigated — writes by other mechanisms (and shell writes to the state directory) documented; the Write/Edit ask never fired live |
 | N1 trust lookup matched key prefixes (sibling dirs, submodules) | Confirmed | exact tab-delimited match (T38i) | resolved |
 | N2 `sed 's/…/\n/'` does not split on BSD sed | Probable (macOS not run) | awk splitter `h_segments`; lint (T47a) | resolved (macOS not run) |
 | N3 benchmark graders "failed" on Windows only because `python3` is absent | Confirmed | Python resolved (`h_python`, T40i); T44 rejects interpreter-missing failures | resolved |
@@ -207,7 +208,7 @@ residue in LIMITATIONS.md.
 | SF1 a session on a branch without the trusted recipe blocked on every request (Claude) | SessionStart records whether the recipe existed (`recipe0`); absent then and absent now = `none` (T37zk) | resolved; one hash per project documented |
 | SF2 / Codex #2 `timeout`/`nice`/`env -u`/`stdbuf`/`setsid`/`xargs` hid a re-trust | the trust-verify detector uses `h_prefix_skip` like every other check (T38p) | resolved for wrapped forms |
 | SF3 `…/harness/OFF` or `…/TRUST` bypassed the check on case-insensitive file systems (Claude) | Write/Edit paths and Bash commands are matched lower-cased (T38q) | resolved |
-| SF4 a plain `./install.sh` kept the old `Bash\|Read` matcher; doctor said "registered" (Claude) | a plain install upgrades an existing ops-guard registration; doctor warns about one without Write/Edit (T34h) | resolved (path-form duplicates documented) |
+| SF4 a plain `./install.sh` kept the old `Bash\|Read` matcher; doctor said "registered" (Claude) | a plain install upgrades an existing the retired ask-hook registration; doctor warns about one without Write/Edit (T34h) | resolved (path-form duplicates documented) |
 | SF5 someone else's commit, a pull or a branch switch blocked a doc-only session (Claude) | committed files count only after a journaled commit-creating git command (`g`); the block wording counts only code edits (T37za–zc, T37zl) | resolved; alias/script commits documented |
 | SF6 writer words and `>` inside quotes armed the gate on read-only sessions (Claude) | quoted text is blanked before matching (`h_unquote`); `bash -c` strings are still checked (T36h) | resolved for the listed forms |
 | SF7 `fi`, `done`, `esac`, `}` counted as "ran code" (Claude; pre-existing) | closing and opening words are not evidence (T36j) | resolved |
@@ -221,7 +222,7 @@ residue in LIMITATIONS.md.
 | N1 `( env )` dumped the environment | `)` stripped from command words (T38s) | resolved |
 | N3 `xargs` was not a wrapper | `xargs` with operand-taking options is a wrapper; `… \| xargs harness` asks (T38s, T36j) | mitigated |
 | N4 / N5 unwritable `TMPDIR`; non-numeric timeouts | `mktemp` falls back to `/tmp`, then the harness directory; `HARNESS_VERIFY_TIMEOUT` / `HARNESS_CODEX_TIMEOUT` must be digits, else the default (T37zn) | resolved |
-| N7 ops-guard cost ~1 s per Write/Edit on Windows | an edit-tool payload that never mentions `harness` exits before jq | resolved |
+| N7 the retired ask-hook cost ~1 s per Write/Edit on Windows | an edit-tool payload that never mentions `harness` exits before jq | resolved |
 | N8 the agent could write the gate's own state | Write/Edit to `…/harness/state/…` asks (T38q); shell writes documented | mitigated |
 | N10 `cd "$(git rev-parse --show-toplevel)" && rm -rf build` was blocked | a leading cd to the toplevel resolves to the repository root (T41o) | resolved |
 | N6, N9, N11–N15 | small races, path forms, substring false positives, BusyBox `ps`, untrust concurrency | documented |

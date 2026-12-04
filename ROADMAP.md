@@ -10,7 +10,7 @@
 
 ### [NEXT] Run `tests/live-hooks.sh` on macOS, and re-run it on Windows and Linux
 - It aborts (exit 2) when the throwaway config cannot reach the model: export ANTHROPIC_API_KEY or set LIVE_COPY_CREDENTIALS=1. On Windows Git Bash it passed 7/7 on 2026-11-24 (haiku, `LIVE_COPY_CREDENTIALS=1`) with the second-round code and again with the final third-round code. macOS (bash 3.2) has not been run at all (also run `tests/run-tests.sh` there), and the Linux suite has not been re-run since the fixes.
-- Still never exercised live: an ops-guard ask on the Write/Edit tools, the `harness untrust-verify` ask, `bench/run.sh` under `h_run_bounded`. The operator's real `~/.claude` install is still v1.
+- Still never exercised live: the `harness untrust-verify` ask, `bench/run.sh` under `h_run_bounded`. The operator's real `~/.claude` install is still v1.
 
 ### [NEXT] Make the benchmark discriminating
 - The six tasks are at or near ceiling for a strong orchestrator, so they cannot show a correctness difference between harness versions. Add tasks drawn from real defects the operator catches (target 20-50), each with a hidden check. See docs/BENCHMARK.md.

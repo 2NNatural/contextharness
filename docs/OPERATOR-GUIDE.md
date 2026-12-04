@@ -66,8 +66,9 @@ tests and an independent review).
 - Spending money
 - A choice that changes *what* gets built (asked once, with a recommendation)
 
-When you see a prompt that starts with "harness ops-guard:", it is one of these. Say yes
-only if you asked for that action.
+These come from the harness's rules, which tell the model to ask first; no hook enforces
+them any more. The one hook that stops an action is `destructive-guard`, for deletes and
+moves that git could not undo.
 
 ## Things you can say
 

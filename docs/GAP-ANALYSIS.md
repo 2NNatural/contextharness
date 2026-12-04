@@ -115,10 +115,10 @@ The pattern: v1's routing was real; nearly everything about correctness was a re
 | Capability | Decision | Why |
 |---|---|---|
 | Least privilege | **Preserved** (read-only agents) with an honest caveat: agents with a shell can still write | Documented in LIMITATIONS. |
-| Protect credentials | **Implemented** — `ops-guard` asks before reading credential files or dumping the environment | |
+| Protect credentials | **Not enforced** — the ask hook was removed; routing rules only | Instruction, not a check. |
 | Untrusted instructions | **Implemented** — core rule; benchmark includes a planted-instruction trap | |
 | Destructive actions | **Preserved and refined** — guard now blocks only what git cannot restore | |
-| No unauthorised deploys / infra changes | **Implemented** — `ops-guard` | Tripwire, not a sandbox. |
+| No unauthorised deploys / infra changes | **Not enforced** — the ask hook was removed; routing rules only | Instruction, not a check. |
 | Review plugins/skills before install | **Implemented** as a core rule only | No deterministic check. |
 | Auditability and rollback | **Implemented** — journal per session, versioned installs, `--rollback`, `--uninstall` | |
 

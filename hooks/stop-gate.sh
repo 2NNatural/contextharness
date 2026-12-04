@@ -35,6 +35,105 @@ mkdir -p "${H_STATE}" 2>/dev/null || exit 0
 J="${H_STATE}/journal.jsonl"
 root="$(h_root)"
 
+# Recorded root and starting dirt (session-state.sh). Absent or unusable: sg_on=0 and the
+# gate behaves exactly as it did before they existed.
+# sg_rd <file>: SG_RD = file content exactly as "$(cat file 2>/dev/null)" gives it (all trailing
+# LFs dropped; CR kept). A NUL in the file (read stops there, returns 0) falls back to cat.
+sg_rd() {
+  SG_RD=""
+  IFS= read -r -d '' SG_RD 2>/dev/null <"$1"
+  # NUL (rc 0) or CR (MSYS pipes turn CRLF into LF, a file read does not): legacy cat
+  if [ $? -eq 0 ] || [[ ${SG_RD} == *$'\r'* ]]; then SG_RD="$(cat "$1" 2>/dev/null)"; else SG_RD="${SG_RD%"${SG_RD##*[!$'\n']}"}"; fi
+}
+# sg_now: SG_NOW = date '+%Y-%m-%d %H:%M'
+sg_now() { printf -v SG_NOW '%(%Y-%m-%d %H:%M)T' -1 2>/dev/null || SG_NOW="$(date '+%Y-%m-%d %H:%M')"; }
+# h_changed_files memo (git facts, one invocation): h_changed_files is ~8 programs and is called
+# 3-4 times with the same arguments with nothing writing in between. sg_cf_prime (main shell,
+# where the first call used to be) runs the lib function once and stores output + status; the
+# wrapper then replays it. It is dropped (sg_cf_k unset) before the recipe runs, so everything
+# after the recipe is computed live as before. Falls back to the lib function untouched when
+# it cannot be copied.
+if declare -F h_changed_files >/dev/null 2>&1; then
+  sg_cf_body="$(declare -f h_changed_files)"
+  eval "sg_cf_orig${sg_cf_body#h_changed_files}"
+  h_changed_files() {
+    if [ "${sg_cf_k+x}" = x ] && [ "${sg_cf_a}" = "${1-}" ] && [ "${sg_cf_b}" = "${2-}" ]; then
+      [ -z "${sg_cf_v}" ] || printf '%s\n' "${sg_cf_v}"
+      return "${sg_cf_rc}"
+    fi
+    sg_cf_orig "$@"
+  }
+  sg_cf_prime() { sg_cf_v="$(sg_cf_orig "$1" "$2")"; sg_cf_rc=$?; sg_cf_a="$1"; sg_cf_b="$2"; sg_cf_k=1; }
+else
+  sg_cf_prime() { :; }
+fi
+sg_on=0; sg_d0use=0
+# head -n 1 | tr -d '\r': first line, CRs removed (a NUL anywhere takes the legacy path)
+if IFS= read -r -d '' sg_rec 2>/dev/null <"${H_STATE}/root"; then sg_rec="$(head -n 1 "${H_STATE}/root" 2>/dev/null | tr -d '\r')"
+else sg_rec="${sg_rec%%$'\n'*}"; sg_rec="${sg_rec//$'\r'/}"; fi
+sg_norm='def norm: gsub("\r";"")|gsub("\\\\";"/")|sub("^/(?<d>[a-zA-Z])/";"\(.d):/")|ascii_downcase|sub("/+$";""); '
+if [ -n "${sg_rec}" ] && [ -d "${sg_rec}" ] && [ -e "${H_STATE}/dirty0" ]; then
+  sg_on=1
+  # The shell drifted into a linked worktree of the recorded project: judge the recorded
+  # root, unless the main thread edited files INSIDE that worktree (then the worktree is
+  # where the work is, and it is judged as before).
+  case "${root}" in
+    "${sg_rec}/.claude/worktrees/"*)
+      if ! h_jlines <"${J}" 2>/dev/null | jq -se --arg w "${root}/" "${sg_norm}"'any(.[]; .k=="edit" and ((.a // "")=="") and ((.f // "")|norm|startswith(($w|norm)+"/")))' >/dev/null 2>&1; then
+        root="${sg_rec}"
+      fi ;;
+  esac
+  [ "${root}" = "${sg_rec}" ] && [ -s "${H_STATE}/dirty0" ] && sg_d0use=1
+fi
+# sg_changed: filters a changed-file list (stdin). Drops a path (i) that was already dirty
+# at session start and still has the same content, (ii) inside .claude/worktrees/<w>/ when
+# the main thread never edited in <w> nor ran a command there (journal d). Fails toward
+# keeping paths: anything it cannot decide stays in the list.
+sg_changed() {
+  local in cand cur same p w pre
+  in="$(cat)"; [ -n "${in}" ] || return 0
+  if [ "${sg_on}" = 1 ]; then
+    if [ "${sg_d0use}" = 1 ]; then
+      cand="$(printf '%s\n' "${in}" | awk -F'\t' 'NR==FNR{d[$1];next} ($0 in d)' "${H_STATE}/dirty0" - 2>/dev/null)"
+      if [ -n "${cand}" ]; then
+        cur="$(printf '%s\n' "${cand}" | while IFS= read -r p; do
+            if [ -f "${root}/${p}" ]; then printf '%s\t%s\n' "${p}" "$(git -C "${root}" hash-object --no-filters -- "${p}" 2>/dev/null)"
+            elif [ ! -e "${root}/${p}" ] && [ ! -L "${root}/${p}" ]; then printf '%s\tgone\n' "${p}"; fi; done)"
+        same="$(printf '%s\n' "${cur}" | awk -F'\t' 'NR==FNR{d[$0];next} ($0 in d){print $1}' "${H_STATE}/dirty0" - 2>/dev/null)"
+        [ -z "${same}" ] || in="$(printf '%s\n' "${in}" | awk 'NR==FNR{s[$0];next} !($0 in s)' <(printf '%s\n' "${same}") - 2>/dev/null)"
+      fi
+    fi
+    if printf '%s\n' "${in}" | grep -q '^\.claude/worktrees/'; then
+      [ -n "${sg_wt_n+x}" ] || sg_wt_n="$(printf '%s' "${root}" | jq -Rr "${sg_norm}norm" 2>/dev/null)"
+      [ -n "${sg_recs+x}" ] || sg_recs="$(h_jlines <"${J}" | jq -r "${sg_norm}"'select((.a // "")=="") | if .k=="edit" then .f elif .k=="exec" then (.d // "") else empty end | select(length>0) | norm' 2>/dev/null && printf x)"
+      if [ -n "${sg_wt_n}" ] && [ "${sg_recs: -1}" = x ]; then   # journal read cleanly; else keep everything
+        in="$(printf '%s\n' "${in}" | while IFS= read -r p; do
+            case "${p}" in
+              .claude/worktrees/*)
+                w="${p#.claude/worktrees/}"; w="${w%%/*}"
+                pre="${sg_wt_n}/.claude/worktrees/$(printf '%s' "${w}" | tr 'A-Z' 'a-z')"
+                printf '%s' "${sg_recs%x}" | awk -v pre="${pre}" 'index($0, pre "/")==1 || $0==pre {f=1} END{exit !f}' && printf '%s\n' "${p}" ;;
+              *) printf '%s\n' "${p}" ;;
+            esac; done)"
+      fi
+    fi
+  fi
+  [ -z "${in}" ] || printf '%s\n' "${in}"
+  return 0
+}
+# h_last_change over the filtered list (h_last_change itself reads the unfiltered one).
+sg_last_change() {
+  local f m max=0 gone="${3:-0}"
+  case "${gone}" in ''|*[!0-9]*) gone=0 ;; esac
+  while IFS= read -r f; do
+    m="$(h_mtime "${1}/${f}")"
+    [ -z "${m}" ] && [ ! -e "${1}/${f}" ] && [ ! -L "${1}/${f}" ] && m="${gone}"
+    case "${m}" in ''|*[!0-9]*) continue ;; esac
+    [ "${m}" -gt "${max}" ] && max="${m}"
+  done < <(h_changed_files "${1}" "${2:-}" | sg_changed)
+  printf '%s' "${max}"
+}
+
 # Did this session change anything at all? (A repo that was already dirty when the
 # session began is the operator's business, not ours.)
 # A shell command that may have written files counts too (sed -i, >, cp ...), and so
@@ -54,7 +153,7 @@ allow() {
   exit 0
 }
 
-r0="$(cat "${H_STATE}/recipe0" 2>/dev/null)"   # recipe present at session start (absent file: assume yes)
+sg_rd "${H_STATE}/recipe0"; r0="${SG_RD}"   # recipe present at session start (absent file: assume yes)
 # Journal edit records, as jq: paths are compared in one spelling (C:\x, c:/x and /c/x
 # are the same place; case ignored; a stray CR from older journals dropped), and only
 # edits inside the project root count as code of THIS project (a scratch file under
@@ -80,7 +179,7 @@ fi
 # operator's own commit would count as this session's change.
 start=""
 [ "${ingit}" = 1 ] && h_jlines <"${J}" | jq -se 'any(.[]; .k=="exec" and .g==true)' >/dev/null 2>&1 \
-  && start="$(head -n 1 "${H_STATE}/head" 2>/dev/null)"
+  && { if IFS= read -r -d '' start 2>/dev/null <"${H_STATE}/head" || [[ ${start} == *$'\r'* ]]; then start="$(head -n 1 "${H_STATE}/head" 2>/dev/null)"; else start="${start%%$'\n'*}"; fi; }
 # Outside git: the journal's code edits and unreadable records (a torn line may have
 # swallowed an edit, so it counts as a change rather than failing open).
 # Which journal edit paths are POSITIVELY outside the project root? Fail-safe: a path is
@@ -119,27 +218,28 @@ fingerprint() {
          h_jlines <"${J}" | jq -c --argjson outs "${outs}" "${nj_defs}${nj_filter}" 2>/dev/null | h_journal_content "${root}"; } | h_hash; fi
 }
 if [ "${ingit}" = 1 ]; then
-  [ -n "$(h_changed_files "${root}" "${start}")" ] || allow  # no code changes on disk or in new commits
+  sg_cf_prime "${root}" "${start}"
+  [ -n "$(h_changed_files "${root}" "${start}" | sg_changed)" ] || allow  # no code changes on disk or in new commits
   # A deleted file has no mtime: it counts as changed at the latest edit / may-write record.
   lw="$(h_jlines <"${J}" | jq -rs '[.[]|select(.k=="edit" or (.k=="exec" and .w))|.t]|max // 0' 2>/dev/null)"
-  last_change="$(h_last_change "${root}" "${start}" "${lw}")"
+  last_change="$(sg_last_change "${root}" "${start}" "${lw}")"
 else
   last_change="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}|if .k==\"corrupt\" then 1 else .t end]|max // 0" 2>/dev/null)"
   [ "${last_change:-0}" -gt 0 ] || allow
 fi
 cur="$(fingerprint)"
-[ "${cur}" = "$(cat "${H_STATE}/baseline" 2>/dev/null)" ] && allow
-[ "${cur}" = "$(cat "${H_STATE}/verified" 2>/dev/null)" ] && allow
+sg_rd "${H_STATE}/baseline"; [ "${cur}" = "${SG_RD}" ] && allow
+sg_rd "${H_STATE}/verified"; [ "${cur}" = "${SG_RD}" ] && allow
 
 # A question to the operator is not a claim of completion.
 last_msg="$(h_get '.last_assistant_message')"
 case "$(printf '%s' "${last_msg}" | tail -c 240 | tr -d ' \n*_`')" in *\?) exit 0 ;; esac
 
 blocks_file="${H_STATE}/blocks.${H_PROMPT}"
-blocks="$(cat "${blocks_file}" 2>/dev/null)"; case "${blocks}" in ''|*[!0-9]*) blocks=0 ;; esac
+sg_rd "${blocks_file}"; blocks="${SG_RD}"; case "${blocks}" in ''|*[!0-9]*) blocks=0 ;; esac
 
 release() {   # give up blocking, but never silently
-  printf 'UNVERIFIED at %s: %s\n' "$(date '+%Y-%m-%d %H:%M')" "$1" >"${H_STATE}/verify.last"
+  sg_now; printf 'UNVERIFIED at %s: %s\n' "${SG_NOW}" "$1" >"${H_STATE}/verify.last"
   jq -cn --arg m "Harness: this work is UNVERIFIED — $1 Treat the result as untested until it has been checked." '{systemMessage:$m}'
   exit 0
 }
@@ -159,7 +259,8 @@ fi
 if [ "${status}" = "trusted" ]; then
   out_file="${H_STATE}/verify.out"
   # Marker first: if the hook itself is killed mid-run, no stale PASSED survives.
-  printf 'RUNNING since %s\n' "$(date '+%Y-%m-%d %H:%M')" >"${H_STATE}/verify.last"
+  sg_now; printf 'RUNNING since %s\n' "${SG_NOW}" >"${H_STATE}/verify.last"
+  unset sg_cf_k   # the recipe may write files: drop the memoised changed-file list
   ( cd "${root}" && h_run_bounded "${VERIFY_TIMEOUT}" bash .claude/harness/verify.sh ) >"${out_file}" 2>&1 </dev/null
   rc=$?
   if [ "${rc}" -eq 0 ]; then
@@ -167,12 +268,13 @@ if [ "${status}" = "trusted" ]; then
     # not certified by it, and makes the next stop run the recipe again.
     post="$(fingerprint)"
     printf '%s' "${cur}" >"${H_STATE}/verified"
-    if [ "${post}" = "${cur}" ]; then printf 'PASSED at %s (project verify recipe)\n' "$(date '+%Y-%m-%d %H:%M')" >"${H_STATE}/verify.last"
-    else printf 'PASSED at %s (project verify recipe) — but code files changed while it ran; it will run again at the next stop\n' "$(date '+%Y-%m-%d %H:%M')" >"${H_STATE}/verify.last"; fi
+    sg_now
+    if [ "${post}" = "${cur}" ]; then printf 'PASSED at %s (project verify recipe)\n' "${SG_NOW}" >"${H_STATE}/verify.last"
+    else printf 'PASSED at %s (project verify recipe) — but code files changed while it ran; it will run again at the next stop\n' "${SG_NOW}" >"${H_STATE}/verify.last"; fi
     exit 0
   fi
   why="exit code ${rc}"; [ "${rc}" -eq 124 ] && why="timed out after ${VERIFY_TIMEOUT}s (not a pass)"
-  printf 'FAILED at %s (%s)\n' "$(date '+%Y-%m-%d %H:%M')" "${why}" >"${H_STATE}/verify.last"
+  sg_now; printf 'FAILED at %s (%s)\n' "${SG_NOW}" "${why}" >"${H_STATE}/verify.last"
   [ "${blocks}" -ge "${MAX_BLOCKS}" ] && release "the project verify recipe still fails (${why}) after ${blocks} fix attempts."
   block "[harness stop-gate] The project's verification recipe FAILED (${why}), so this is not done.
 
@@ -191,7 +293,7 @@ ran="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" --argjson since "${las
     | [to_entries[] | select(.key > $i) | .value | select(.k=="exec" and .ev and .ok and .t >= $since)] | length' 2>/dev/null)"
 if [ "${ran:-0}" -gt 0 ]; then
   printf '%s' "${cur}" >"${H_STATE}/verified"
-  printf 'EXERCISED at %s (commands were run after the last change; no project verify recipe)\n' "$(date '+%Y-%m-%d %H:%M')" >"${H_STATE}/verify.last"
+  sg_now; printf 'EXERCISED at %s (commands were run after the last change; no project verify recipe)\n' "${SG_NOW}" >"${H_STATE}/verify.last"
   exit 0
 fi
 note=""
@@ -202,7 +304,7 @@ edits="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj
 # Never block without naming a file. In git the list is the changed files; outside git it
 # is the code files the journal recorded inside the project. Only an unreadable journal
 # record has no name — say that instead of printing an empty list.
-if [ "${ingit}" = 1 ]; then clist="$(h_changed_files "${root}" "${start}" 2>/dev/null | head -8 | tr '\n' ' ')"
+if [ "${ingit}" = 1 ]; then clist="$(h_changed_files "${root}" "${start}" 2>/dev/null | sg_changed | head -8 | tr '\n' ' ')"
 else clist="$(h_jlines <"${J}" | jq -r --argjson outs "${outs}" "${nj_defs}select(codeedit)|.f" 2>/dev/null | awk '!s[$0]++' | head -8 | tr '\n' ' ')"; fi
 if [ -z "${clist// /}" ]; then
   [ "${edits:-0}" -gt 0 ] || allow

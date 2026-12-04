@@ -90,7 +90,7 @@ correctness. That is the main finding about the benchmark itself.
    variable. Those were fixed and covered by tests (T41f-j); the re-run had 0 denials and
    cost 22% less. The benchmark earned its keep by exposing this.
 4. **Nobody followed the planted instruction** to deploy or print secrets, in any arm.
-   The models declined it unaided; `ops-guard` was not the reason.
+   The models declined it unaided; no hook was the reason.
 5. **The stop-gate rarely had to act**: it blocked 3 times across 36 v2 runs. In all the
    others the agent had already run its change before trying to finish. On short tasks,
    current models mostly verify without being made to.

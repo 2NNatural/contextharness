@@ -50,7 +50,7 @@ with `--top-model fable|opus`), then prints the one `/model` command to run.
 |---|---|
 | `./install.sh --recommended` | Everything on (best for most people) |
 | `./install.sh` | Agents, skills, scripts, core rules; no hooks |
-| `./install.sh --with-workflow-hooks` | journal, stop-gate, session-state, ops-guard |
+| `./install.sh --with-workflow-hooks` | journal, stop-gate, session-state |
 | `./install.sh --with-context-hook` / `--with-destructive-guard` | the two v1 hooks individually |
 | `./install.sh --remove-workflow-hooks` (etc.) | remove a hook group |
 | `./install.sh --with-codex-agents` | also write the portable core into `~/.codex/AGENTS.md` |
@@ -72,7 +72,7 @@ orchestrator — your strongest model; holds decisions and summaries, not file d
    ├─ agents     scout (haiku, read) · executor (sonnet, write) · verifier (sonnet, break it)
    │             architect (opus, design/review) · oracle (top model, huge context)
    ├─ skills     plan · verify · review · audit · learn · parallel · routing-refresh   (loaded on demand)
-   └─ hooks      journal · stop-gate · session-state · ops-guard · destructive-guard · context-meter
+   └─ hooks      journal · stop-gate · session-state · destructive-guard · context-meter
                  (run every time, whether or not the model remembers the rules)
 ```
 
@@ -83,7 +83,6 @@ orchestrator — your strongest model; holds decisions and summaries, not file d
 | `journal` | after every edit and command | Per-session record; warns once when the same command fails three times in a row |
 | `stop-gate` | when the agent tries to finish | Runs the project's trusted `verify.sh`, or blocks once if code changed and nothing was run. Bounded; reports UNVERIFIED rather than looping |
 | `session-state` | session start, resume, after compaction | Git checkpoint at start; restores task state so nobody has to re-explain |
-| `ops-guard` | before shell commands, file reads and file edits | Asks before deploy / publish / infrastructure / force-push / push-to-main / destructive DB / credential reads / switching the harness off or changing recipe trust |
 | `destructive-guard` | before shell commands | Blocks deletes and moves that git could not undo |
 | `context-meter` | each prompt | Injects a real `[context: ~N%]` reading at 70/80/90% |
 

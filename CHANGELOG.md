@@ -13,6 +13,15 @@ closed: per-finding status (resolved, or mitigated with the residue listed in
 docs/LIMITATIONS.md) is in docs/ARCHITECTURE.md › Codex cross-vendor review and the two
 review tables after it.
 
+### Removed — the `ops-guard` hook
+- `ops-guard` (the ask before deploy / publish / infrastructure / force-push / push-to-main /
+  destructive DB / credential reads / `harness off` and recipe-trust changes) is gone. The
+  rules in routing-rules.md still tell the model not to do those things unless asked; nothing
+  enforces it any more. `destructive-guard` is unchanged.
+- `./install.sh` (any run, and `--uninstall`) removes a previously installed copy: its
+  registrations under every matcher and `hooks/ops-guard.sh`; all other hooks are untouched.
+  Old entries below that mention it are history.
+
 ### Fixed — stop-gate false alarm ("you changed code and ran nothing", empty file list)
 - Windows jq writes CRLF, so `"x.md\r"` reached the journal and no doc-extension test matched;
   harness-lib now uses `jq -b` and strips CR. When the Stop payload's cwd was not in a git

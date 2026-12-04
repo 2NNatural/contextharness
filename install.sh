@@ -81,8 +81,11 @@ TOP_FABLE_ID="${TOP_FABLE_PIN%%\[*}"
 H_HOME="${CLAUDE_DIR}/harness"
 BACKUP_ROOT="${H_HOME}/backups"
 VERSION="$(cat "${REPO_DIR}/VERSION" 2>/dev/null || echo unknown)"
-WORKFLOW_HOOKS="journal stop-gate session-state ops-guard"
+WORKFLOW_HOOKS="journal stop-gate session-state"
 ALL_HOOKS="context-meter destructive-guard ${WORKFLOW_HOOKS}"
+# Hooks this installer used to ship. Every install and uninstall takes a leftover copy out
+# (registrations in every matcher it was registered under, and the script file).
+LEGACY_HOOKS="ops-guard"
 CODEX_HOME_DIR="${CODEX_HOME:-${HOME}/.codex}"
 
 usage() {
@@ -91,7 +94,7 @@ ContextHarness ${VERSION} installer
 
   ./install.sh                       install/update agents, skills, scripts and the core rules block
   ./install.sh --recommended         the above plus every safety and workflow hook (best for most people)
-  ./install.sh --with-workflow-hooks   journal, stop-gate, session-state, ops-guard
+  ./install.sh --with-workflow-hooks   journal, stop-gate, session-state
   ./install.sh --with-context-hook | --with-destructive-guard
   ./install.sh --remove-workflow-hooks | --remove-context-hook | --remove-destructive-guard
   ./install.sh --with-codex-agents   also install the portable core into ${CODEX_HOME_DIR}/AGENTS.md
@@ -198,7 +201,6 @@ hook_events() {
     # The guard decides within 20 s itself; "onFailure": "block" makes a timed-out or
     # crashed guard block the call (Claude Code >= 2.1.295; older builds ignore it).
     destructive-guard) printf 'PreToolUse\tBash|PowerShell\t60\tblock\n' ;;
-    ops-guard)         printf 'PreToolUse\tBash|Read|Write|Edit|MultiEdit|NotebookEdit\t-\n' ;;
     journal)           printf 'PostToolUse\tEdit|Write|MultiEdit|NotebookEdit|Bash\t-\nPostToolUseFailure\tBash\t-\n' ;;
     stop-gate)         printf 'Stop\t-\t300\n' ;;
     session-state)     printf 'SessionStart\t-\t-\n' ;;
@@ -239,7 +241,7 @@ install_hook() {
   while IFS=$'\t' read -r ev matcher to onf; do
     onf="${onf:--}"
     # Already registered with the SAME matcher, timeout and onFailure: nothing to do.
-    # Registered differently (an upgrade: ops-guard's former "Bash|Read", a guard entry
+    # Registered differently (an upgrade: a guard entry
     # without its timeout or "onFailure"): our entry is taken out of its group and
     # re-added once below, never duplicated.
     if jq -e --arg c "${dst}" --arg e "${ev}" --arg m "${matcher}" --arg t "${to}" --arg o "${onf}" '
@@ -276,16 +278,17 @@ install_hook() {
 }
 
 unregister_hook() {   # removes registrations only; returns 1 if there was nothing to do
-  local name="$1" tmp
+  # $2 (optional): match only this exact command string instead of anything containing <name>.sh
+  local name="$1" exact="${2:-}" tmp
   command -v jq >/dev/null 2>&1 && [ -f "${SETTINGS_FILE}" ] || return 1
   grep -q "${name}.sh" "${SETTINGS_FILE}" 2>/dev/null || return 1
   tmp="$(mktemp)"
-  if jq --arg n "${name}.sh" '
+  if jq --arg n "${name}.sh" --arg x "${exact}" '
         if (.hooks? | type) == "object" then
           .hooks |= with_entries(
             if (.value | type) == "array" then
               .value |= ( map(if (.hooks? | type) == "array"
-                               then .hooks |= map(select(((.command // "") | contains($n)) | not)) else . end)
+                               then .hooks |= map(select((if $x == "" then ((.command // "") | contains($n)) else ((.command // "") == $x) end) | not)) else . end)
                           | map(select((.hooks? | type) != "array" or (.hooks | length) > 0)) )
             else . end)
         else . end
@@ -367,7 +370,7 @@ managed_paths() {
   local f d
   for f in "${REPO_DIR}"/agents/*.md; do echo "agents/$(basename "$f")"; done
   for d in "${SKILLS_SRC}"/*/; do [ -d "$d" ] && echo "skills/$(basename "$d")"; done
-  for f in ${ALL_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
+  for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
   echo "harness/VERSION"; echo "harness/codex-tiers"
   echo "CLAUDE.md"; echo "settings.json"
@@ -390,6 +393,7 @@ snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
 remove_managed() {
   local p name
   for name in ${ALL_HOOKS}; do unregister_hook "${name}" || true; done
+  for name in ${LEGACY_HOOKS}; do unregister_hook "${name}" "${HOOKS_DIR}/${name}.sh" || true; done
   while IFS= read -r p; do
     case "${p}" in CLAUDE.md|settings.json|'') continue ;; esac
     rm -rf "${CLAUDE_DIR:?}/${p:?}"
@@ -520,7 +524,7 @@ fi
 printf '%s\n' "${VERSION}" > "${H_HOME}/VERSION"
 
 # 1d. Hooks. All opt-in: a plain install never adds a hook to settings.json (it only
-# upgrades an existing ops-guard registration's matcher, below).
+# removes a leftover ops-guard, below).
 if [ "${REMOVE_CONTEXT_HOOK}" -eq 1 ]; then remove_hook context-meter
 elif [ "${WITH_CONTEXT_HOOK}" -eq 1 ]; then install_hook context-meter; fi
 if [ "${REMOVE_GUARD}" -eq 1 ]; then remove_hook destructive-guard
@@ -533,11 +537,13 @@ for h in ${ALL_HOOKS} harness-lib; do
     cp "${HOOKS_SRC}/${h}.sh" "${HOOKS_DIR}/${h}.sh"; chmod +x "${HOOKS_DIR}/${h}.sh"
   fi
 done
-# ...and upgrade an existing ops-guard registration whose matcher changed between
-# versions (former "Bash|Read" -> also Write/Edit). Only an existing registration is
-# touched; a plain install never adds a hook.
-if [ "${WITH_WORKFLOW}" -eq 0 ] && [ "${REMOVE_WORKFLOW}" -eq 0 ] && [ -f "${HOOKS_DIR}/ops-guard.sh" ] \
-   && grep -q 'ops-guard.sh' "${SETTINGS_FILE}" 2>/dev/null; then install_hook ops-guard; fi
+# ...and take out a hook this installer no longer ships (ops-guard was removed): its
+# registrations under every matcher, then its script. Idempotent; other hooks untouched.
+for h in ${LEGACY_HOOKS}; do
+  if unregister_hook "${h}" "${HOOKS_DIR}/${h}.sh"; then echo "removed retired ${h} hook registration from ${SETTINGS_FILE}"; fi
+  # (kept if the settings still name it, e.g. no jq to edit them: a dangling entry is worse)
+  if [ -f "${HOOKS_DIR}/${h}.sh" ] && ! grep -qF "${HOOKS_DIR}/${h}.sh" "${SETTINGS_FILE}" 2>/dev/null; then rm -f "${HOOKS_DIR:?}/${h}.sh"; echo "removed retired hook: ${HOOKS_DIR}/${h}.sh"; fi
+done
 # Same for destructive-guard (former "Bash" -> "Bash|PowerShell").
 if [ "${WITH_GUARD}" -eq 0 ] && [ "${REMOVE_GUARD}" -eq 0 ] && [ -f "${HOOKS_DIR}/destructive-guard.sh" ] \
    && grep -q 'destructive-guard.sh' "${SETTINGS_FILE}" 2>/dev/null; then install_hook destructive-guard; fi
