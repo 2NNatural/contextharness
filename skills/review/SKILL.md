@@ -1,6 +1,6 @@
 ---
 name: review
-description: Independent adversarial review of a specific change or plan by an agent that did not write it. Use for the risky parts of Standard work and all High-assurance work before reporting done, when the operator asks for a second opinion or a code review of a diff, and to triage review comments from another tool or person.
+description: Independent adversarial review of a specific change or plan by an agent that did not write it. Use ONE independent review only when the operator asks for it or in Careful mode; Codex only when the operator asks. Also to triage review comments from another tool or person.
 ---
 
 # review — independent, evidence-bound
@@ -8,7 +8,7 @@ description: Independent adversarial review of a specific change or plan by an a
 You dispatch and gate. You do not review your own work and you do not soften verdicts.
 
 ## When NOT to review
-Light changes with an obvious passing check. A second look there costs more than it finds.
+Normal mode (unasked), and any change with an obvious passing check. A second look there costs more than it finds.
 
 ## Step 1 — Scope
 The change is the diff from the base (`git merge-base HEAD main`, or the base the operator
@@ -33,8 +33,8 @@ tagged blocker / major / minor with file:line and evidence."
   concrete inputs/state that trigger it, and how to observe it. Check reverse
   dependencies (who else uses what changed). No style, naming or hypothetical-future
   findings. 'No findings' is a valid answer."
-- **Behavioural attack (High assurance, or anything with a runtime):** `verifier` in
-  parallel. This IS the High-assurance verifier pass: one per code state, never a second
+- **Behavioural attack (Careful, or anything with a runtime):** `verifier` in
+  parallel. This IS the Careful-mode verifier pass: one per code state, never a second
   one from `routing-rules.md` or the `verify` skill for the same code. "Try to break this by running it. Edge cases, failure paths, repeated and
   out-of-order operations, the criteria's negatives."
 - **Cross-vendor (only if `~/.claude/codex-routing.on` exists, and only for genuinely
@@ -82,7 +82,7 @@ At most 3 auditor rounds on code per task (1 full + up to 2 delta). Every code r
 counts, including a replacement full audit and any design amendment after code exists.
 Track `Review rounds: n/3` in STATE.md. Blockers left after round 3: STOP, no round 4;
 report open findings, what was tried and a recommendation. A further full audit happens
-only when the operator asks (the only thing that opens a new budget). The High-assurance
+only when the operator asks (the only thing that opens a new budget). The Careful-mode
 pre-release `audit` counts against the same budget: if `harness review-snapshot diff <id>`
 since the last full audit is empty, that audit stands; if code changed and the budget is
 spent, STOP and ask the operator.

@@ -1069,6 +1069,17 @@ finish() {
   [ "$n" -le 1 ] || R="${R} (+$((n - 1)) more target(s) listed on stderr)"
   R="${R}. Instead: ${ALT}"
   [ "${#R}" -le 900 ] || R="${R:0:897}..."
+  # Main thread: ask the operator (Allow/Deny prompt showing the command) instead of a hard deny.
+  # Subagents, HARNESS_GUARD_NO_ASK=1, or no jq to build the JSON: hard deny below.
+  if [ -z "$agent" ] && [ "${HARNESS_GUARD_NO_ASK:-}" != 1 ]; then
+    local aj
+    if aj="$(jq -cn --arg r "Operator approval needed (Allow runs the command, Deny blocks it). ${R}" \
+        '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}' 2>/dev/null)" && [ -n "$aj" ]; then
+      printf '%s\n' "$aj"
+      h_guard_log destructive-guard "$RULE" ask "$sid" "$cwd" "$agent" "$cmd" "$tgts" "$DG_T0"
+      exit 0
+    fi
+  fi
   msg="harness destructive-guard ${RULE}: blocked a ${verb} (${tool}, ${who}); see the reason for the target and an allowed alternative"
   jq -cn --arg m "$msg" --arg r "$R" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r},systemMessage:$m}'

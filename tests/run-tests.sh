@@ -3,12 +3,12 @@
 # never touches the real ~/.claude. Exits 0 only if all tests pass.
 set -u
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="${HARNESS_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 SANDBOX=$(mktemp -d)
 trap 'rm -rf "$SANDBOX"' EXIT
 # Skip install.sh's live tier probe for the whole suite: it shells out to the
 # real `claude` CLI (up to 25s) on every run without --top-model, ~21 times.
-# T16/T20 explicitly unset it so they still exercise the real fallback path.
+# The T16 and T20 tests explicitly unset it so they still exercise the real fallback path.
 export HARNESS_SKIP_PROBE=1
 # The suite sandboxes via HOME; a CLAUDE_CONFIG_DIR from the caller would defeat that.
 unset CLAUDE_CONFIG_DIR CODEX_HOME
@@ -16,10 +16,25 @@ run() { HOME="$1" bash "$REPO/install.sh" >/dev/null 2>&1; }
 file_mode() {
   stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
 }
+# Scoped run: --only <regex> (or HARNESS_TEST_ONLY) reports only tests whose id (first word of the
+# message) matches; others stay silent and uncounted. Non-matching sections are not run at all: both
+# files are re-generated through tests/filter-sections.awk (prelude + "# @setup" blocks + sections that
+# contain a matching id) and that copy is run. Granularity is the section; no filter = original code path.
+ONLY="${HARNESS_TEST_ONLY:-}"
+while [ $# -gt 0 ]; do case "$1" in --only) ONLY="${2:-}"; shift;; esac; shift; done
+if [ -n "$ONLY" ] && [ -z "${HARNESS_FILTERED:-}" ]; then
+  mkdir -p "$SANDBOX/filtered"; export HARNESS_TEST_ONLY="$ONLY" HARNESS_FILTERED=1 HARNESS_REPO="$REPO"
+  awk -f "$REPO/tests/filter-sections.awk" < "$REPO/tests/workflow-tests.sh" > "$SANDBOX/filtered/workflow-tests.sh"
+  awk -f "$REPO/tests/filter-sections.awk" < "${BASH_SOURCE[0]}" > "$SANDBOX/filtered/run-tests.sh"
+  export HARNESS_WF_SRC="$SANDBOX/filtered/workflow-tests.sh"
+  [ -n "${HARNESS_KEEP_FILTERED:-}" ] && cp -r "$SANDBOX/filtered/." "$HARNESS_KEEP_FILTERED/"
+  bash "$SANDBOX/filtered/run-tests.sh"; exit $?
+fi
+sel() { [ -z "$ONLY" ] || { local id="${1%% *}"; [[ $id =~ $ONLY ]]; }; }
 P=0; F=0; S=0
-pass() { echo "PASS: $1"; P=$((P+1)); }
-fail() { echo "FAIL: $1"; F=$((F+1)); }
-skip() { echo "SKIP: $1"; S=$((S+1)); }
+pass() { sel "$1" || return 0; echo "PASS: $1"; P=$((P+1)); }
+fail() { sel "$1" || return 0; echo "FAIL: $1"; F=$((F+1)); }
+skip() { sel "$1" || return 0; echo "SKIP: $1"; S=$((S+1)); }
 
 # Detect symlink support directly rather than sniffing uname: Git Bash's
 # `ln -s` silently copies instead of symlinking without elevated privileges
@@ -397,11 +412,11 @@ if jq_available && [ -f "$GUARD" ]; then
   FAKE_PROJ="$REPO/.t32-fake-project"
   gp() { printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' \
            "$FAKE_PROJ" "$(jq -Rn --arg c "$1" '$c')"; }
-  gp 'rm ./NOTES.md' | bash "$GUARD" >/dev/null 2>&1
+  gp 'rm ./NOTES.md' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" >/dev/null 2>&1
   [ $? -eq 2 ] && pass "T32a blocks rm of a project-relative file" || fail "T32a did not block"
   gp 'rm -rf /tmp/claude-scratch/x' | bash "$GUARD" >/dev/null 2>&1
   [ $? -eq 0 ] && pass "T32b allows rm inside a scratch/temp root" || fail "T32b blocked a scratchpad path"
-  gp 'git clean -fd' | bash "$GUARD" >/dev/null 2>&1
+  gp 'git clean -fd' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" >/dev/null 2>&1
   [ $? -eq 2 ] && pass "T32c blocks bare git clean (no inspectable target)" || fail "T32c did not block git clean"
   gp 'ls -la' | bash "$GUARD" >/dev/null 2>&1
   [ $? -eq 0 ] && pass "T32d allows a non-destructive command" || fail "T32d blocked a safe command"
@@ -412,10 +427,13 @@ if jq_available && [ -f "$GUARD" ]; then
   printf '{"tool_name":"Bash","cwd":"%s","agent_id":"a1","agent_type":"executor","tool_input":{"command":"HARNESS_ALLOW_DESTRUCTIVE=1 rm ./NOTES.md"}}' "$FAKE_PROJ" \
     | bash "$GUARD" >/dev/null 2>&1
   [ $? -eq 2 ] && pass "T32g inline hatch refused for a subagent payload" || fail "T32g subagent bypassed the guard"
-  out="$(gp 'rm ./NOTES.md' | bash "$GUARD" 2>/dev/null)"
+  out="$(gp 'rm ./NOTES.md' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" 2>/dev/null)"
   printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 \
     && pass "T32h deny emits valid PreToolUse deny JSON on stdout" || fail "T32h bad deny JSON: '$out'"
-  err="$(gp 'rm ./NOTES.md' | bash "$GUARD" 2>&1 >/dev/null)"
+  out="$(gp 'rm ./NOTES.md' | bash "$GUARD" 2>/dev/null)"
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null 2>&1 \
+    && pass "T32k main thread: the same delete answers ask (Allow/Deny prompt) unless HARNESS_GUARD_NO_ASK=1" || fail "T32k main-thread ask missing: '$out'"
+  err="$(gp 'rm ./NOTES.md' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" 2>&1 >/dev/null)"
   printf '%s' "$err" | grep -q 'HARNESS_ALLOW_DESTRUCTIVE=1' \
     && pass "T32i denial message tells the operator how to proceed" || fail "T32i denial message unhelpful"
   printf 'not json' | bash "$GUARD" >/dev/null 2>&1
@@ -552,9 +570,10 @@ printf '%s' "$out" | grep -q 'install.sh --refresh-codex' && fail "T33j reminder
   HOME="$H" bash "$REPO/install.sh" 2>&1 | grep -q 'install.sh --refresh-codex' \
     && pass "T33j end-of-install --refresh-codex reminder only when toggle ON" || fail "T33j reminder missing with toggle ON"; }
 
-# Workflow tests (hooks, harness CLI, rollback, anti-bloat checks).
-. "$REPO/tests/workflow-tests.sh"
+# @setup workflow tests (hooks, harness CLI, rollback, anti-bloat checks)
+. "${HARNESS_WF_SRC:-$REPO/tests/workflow-tests.sh}"
 
+# @setup results
 echo ""
 echo "=== RESULTS: $P passed, $F failed, $S skipped ==="
 [ "$F" -eq 0 ]

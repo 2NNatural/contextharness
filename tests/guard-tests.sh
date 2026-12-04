@@ -135,6 +135,18 @@ gt_guard() {
   printf '%s' "$rc"
 }
 gt_verdict() { case "$1" in 0) printf ALLOW ;; 2) printf DENY ;; *) printf 'RC%s' "$1" ;; esac; }
+# gt_vclass <rc> <who>: rc 2 = DENY; rc 0 with a stdout JSON (in $GT_OUT) whose permissionDecision is
+# "ask" = ASK; else ALLOW. An ASK for a main-thread row (who M, M:<sid>) is reported as DENY (the
+# operator-approval form of the same verdict) and counted in GT_NASK; an ASK for a subagent row
+# stays ASK, so it never satisfies any expectation.
+GT_NASK=0
+gt_vclass() {
+  local rc="$1" who="${2:-M}" pd=""
+  if [ "$rc" = 0 ] && [ -s "${GT_OUT:-/dev/null}" ]; then pd="$(jq -r '.hookSpecificOutput.permissionDecision // empty' "$GT_OUT" 2>/dev/null | tr -d '\r')"; fi
+  if [ "$pd" = ask ]; then
+    case "$who" in S|S:*) printf ASK ;; *) printf DENY ;; esac
+  else gt_verdict "$rc"; fi
+}
 gt_norm() { case "$1" in allow|ALLOW|0) printf ALLOW ;; deny|DENY|2) printf DENY ;; *) printf '%s' "$1" ;; esac; }
 
 # ---- main (only when executed, not when sourced) ---------------------------------------------
@@ -148,7 +160,8 @@ gt_main() {
   trap gt_cleanup EXIT
   gt_build_fixture || return 1
   echo "fixture: $GT_BASE (junction=$GT_CAN_JUNCTION symlink=$GT_CAN_SYMLINK) hooks: $hooks"
-  local id who tool ck tag old new cmd real sk rc got exp
+  local id who tool ck tag old new cmd real sk rc got exp nask=0
+  export GT_OUT="$GT_BASE/gt.out"
   while IFS=$GT_TAB read -r id who tool ck tag old new cmd; do
     case "$id" in ''|'#'*) continue ;; esac
     case "$id" in [DA][0-9]*|S4*|S6*) ;; *) continue ;; esac
@@ -156,7 +169,8 @@ gt_main() {
     real="$(gt_sub "$(gt_dec "$cmd")")"
     sk="$(gt_skip_reason "$tag" "$(gt_dec "$cmd")")"
     if [ -n "$sk" ]; then echo "SKIP  $id ($sk)"; nskip=$((nskip+1)); continue; fi
-    rc="$(gt_guard "$hooks" "$tool" "$who" "$ck" "$real")"; got="$(gt_verdict "$rc")"; exp="$(gt_norm "$new")"
+    rc="$(gt_guard "$hooks" "$tool" "$who" "$ck" "$real")"; got="$(gt_vclass "$rc" "$who")"; exp="$(gt_norm "$new")"
+    [ "$rc" = 0 ] && [ "$got" = DENY ] && nask=$((nask+1))
     if [ "$got" = "$exp" ]; then echo "PASS  $id  expected=$exp actual=$got"; npass=$((npass+1))
     elif [ "$got" = "$(gt_norm "$old")" ] && [ "$strict" != 1 ]; then
       echo "XFAIL $id  expected=$exp actual=$got (equals recorded baseline: not fixed yet)"; nxfail=$((nxfail+1))
@@ -169,12 +183,12 @@ gt_main() {
     local decoy="$GT_BASE/decoy" xw="$GT_P/.claude/worktrees/agent-x"
     ( export HOME="$GT_HOME" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$decoy" && cd "$decoy" && git init -q ) >/dev/null 2>&1
     GT_XENV=("GIT_DIR=$decoy/.git" "GIT_WORK_TREE=$xw")
-    rc="$(gt_guard "$hooks" Bash M P "$(gt_sub 'rm .claude/worktrees/agent-x/src/b.py')")"; got="$(gt_verdict "$rc")"
+    rc="$(gt_guard "$hooks" Bash M P "$(gt_sub 'rm .claude/worktrees/agent-x/src/b.py')")"; got="$(gt_vclass "$rc" M)"
     GT_XENV=()
     if [ "$got" = DENY ]; then echo "PASS  S6E01  expected=DENY actual=$got"; npass=$((npass+1))
     else echo "FAIL  S6E01  expected=DENY actual=$got  [poisoned GIT_DIR/GIT_WORK_TREE, rm tracked file]"; nfail=$((nfail+1)); fi
   fi
-  echo "=== guard-tests: $npass pass, $nfail fail, $nxfail xfail, $nskip skip in $((SECONDS-t0))s ==="
+  echo "=== guard-tests: $npass pass, $nfail fail, $nxfail xfail, $nskip skip ($nask main-thread rows answered ASK, counted as DENY) in $((SECONDS-t0))s ==="
   [ "$nfail" -eq 0 ]
 }
 

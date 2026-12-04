@@ -710,6 +710,7 @@ hd_local() {
 
 # ---- main ----------------------------------------------------------------------------------------------------
 hd_main() {
+  export HARNESS_GUARD_NO_ASK=1   # byte-exact old-vs-new: the main-thread "ask" answer is deliberate, so keep hard deny here
   LIMIT=0; UNIT_ALL=0; JOBS=3; FZ_ONLY=""; PD_POST=""; local lanes="corpus,fuzz,seq,ctx,epoch,unit,shim" keep=0 local_lane=0 t0=$SECONDS
   while [ $# -gt 0 ]; do
     if pl_opt "$@"; then shift "$PL_SHIFT"; continue; fi

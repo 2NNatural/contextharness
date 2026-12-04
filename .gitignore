@@ -4,5 +4,4 @@
 
 # guard test scratch and machine-specific recordings
 tests-output/
-.guard-fixture-*/
 tests/guard-corpus-wf.tsv

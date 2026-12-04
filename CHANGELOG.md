@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — lean harness
+
+- Two modes only: Normal (executor + separate scoped verifier) and Careful (only when asked or for irreversible/data work). `routing-rules.md`, plan/review/audit/verify skills and the verifier are aligned; verification is scoped to changed files. `tests/run-tests.sh --only <regex>` runs a scoped subset.
+
+## Unreleased — destructive-guard asks on the main thread
+
+- `destructive-guard`: where it would block a main-thread command it now returns the "ask" decision, so the operator gets an Allow/Deny prompt showing the command. Subagents, `DG-TIMEOUT` and `DG-INTERNAL` keep the hard deny; `HARNESS_GUARD_NO_ASK=1` restores the hard deny for the main thread. The decision log records verdict `ask`.
+
 ## Unreleased — review budget
 
 Replaces the uncapped write -> full audit -> broad rewrite -> full audit loop. Design is

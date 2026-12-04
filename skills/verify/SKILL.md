@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Prove that a change actually works, and set up the project's verification recipe. Use before reporting any non-trivial work as done, when asked "does it work", "test this", "make sure it works", when a project has no reliable way to check changes yet, or when the stop-gate reports that work is unverified.
+description: Prove that a change actually works with checks scoped to the changed files, and set up the project's verification recipe. Use before reporting work as done, when asked "does it work", "test this", "make sure it works", when a project has no reliable way to check changes yet, or when the stop-gate reports that work is unverified.
 ---
 
 # verify — evidence, not assertion
@@ -39,6 +39,9 @@ Make the recipe write its outputs (logs, reports, coverage, temp databases) only
 git-ignored or temp paths (`mktemp -d`): a file it changes in the working tree counts as
 a code change, so the recipe would run again at every stop.
 
+## Scope (default)
+Verification is SCOPED. Start from the changed files (journal or `git diff`). Run only tests covering them using the test tool's related-tests feature (`jest --findRelatedTests`, `vitest related`, pytest by path); if none, tests beside or named after the changed files. Build or type-check the affected part and exercise the changed behaviour. Shared files widen the scope. Full suite only on request or before a release. Aim for minutes.
+
 ## Step 3 — Verify this change, matched to what it is
 | Change | Proof |
 |---|---|
@@ -50,7 +53,7 @@ a code change, so the recipe would run again at every stop.
 | Concurrency / state machines | Interleavings and repeated/duplicate events; every state transition, including illegal ones being rejected |
 | Migration | Replay on a copy; verify counts and a rollback |
 
-For High-assurance work, the `verifier` pass is the one dispatched by the `review` skill
+For Careful work, the `verifier` pass is the one dispatched by the `review` skill
 (it did not write the code); do not run a second one for the same code state. Without a
 review round, hand the finished change to `verifier` with the acceptance criteria.
 

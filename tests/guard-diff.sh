@@ -84,12 +84,19 @@ gd_gen_c4() {
 # ---- worker: judge a shard of corpus rows with one hooks dir ---------------------------------
 gd_worker() {   # gd_worker <hooks> <rows-in> <results-out>
   local hk="$1" in="$2" out="$3" id who tool ck cmd rc
-  GT_OUT=/dev/null; GT_ERR=/dev/null; export GT_OUT GT_ERR
+  GT_OUT="$out.stdout"; GT_ERR=/dev/null; export GT_OUT GT_ERR
   gt_vars
   : > "$out"
+  local ak
   while IFS=$GT_TAB read -r id who tool ck cmd; do
     rc="$(gt_guard "$hk" "$tool" "$who" "$ck" "$(gt_sub "$(gt_dec "$cmd")")")"
-    printf '%s\t%s\n' "$id" "$rc" >> "$out"
+    # a main-thread ASK is the operator-approval form of a deny: recorded as rc 2 plus an "ask" mark;
+    # an ASK on a subagent row is never valid (recorded as rc "ASK", which matches nothing)
+    ak=""
+    if [ "$rc" = 0 ] && [ "$(gt_vclass 0 "$who")" != ALLOW ]; then
+      if [ "$(gt_vclass 0 "$who")" = DENY ]; then rc=2; ak=ask; else rc=ASK; fi
+    fi
+    printf '%s\t%s\t%s\n' "$id" "$rc" "$ak" >> "$out"
   done < "$in"
 }
 
@@ -177,12 +184,13 @@ gd_main() {
   wait $pids
   echo "lanes finished in $((SECONDS-t0))s"
 
-  local viol=0 flips=0 gaps=0 drift=0 nmis=0 i vo vn tg line
+  local viol=0 flips=0 gaps=0 drift=0 nmis=0 nask=0 i vo vn tg line
   local -A FLIPTAG TAGCOUNT
   if [ "$wfonly" != 1 ]; then
     for lane in old new; do
       for ((k=0; k<jobs; k++)); do
-        while IFS=$GT_TAB read -r id rc; do
+        while IFS=$GT_TAB read -r id rc ak; do
+          [ "$lane" = new ] && [ "$ak" = ask ] && nask=$((nask+1))
           if [ "$lane" = old ]; then OLDV[$id]="$(gt_verdict "$rc")"; else NEWV[$id]="$(gt_verdict "$rc")"; fi
         done < "$GT_BASE/res-$lane-$k.tsv"
       done
@@ -236,6 +244,7 @@ gd_main() {
         else echo "VIOLATION C2 $id: old-deny -> new-allow flip with tag '$tg' (approved: $GD_APPROVED)"; viol=$((viol+1)); fi
       else echo "VIOLATION C3 $id: $vo -> $vn"; viol=$((viol+1)); fi
     done
+    echo "--- corpus: new side answered ASK (counted as DENY) on $nask main-thread rows (old side never asks)"
     echo "--- corpus: ${#IDS[@]} cases run, $nskip skipped; by tag:$(for tg in "${!TAGCOUNT[@]}"; do printf ' %s=%s' "$tg" "${TAGCOUNT[$tg]}"; done)"
     echo "--- corpus: flips=$flips (approved by tag:$(for tg in "${!FLIPTAG[@]}"; do printf ' %s=%s' "$tg" "${FLIPTAG[$tg]}"; done)) gaps=$gaps pending=$pending gapclosed=$gclosed baseline-drift=$drift new-differs-from-expected-new=$nmis"
     if [ "$baseline" = 1 ]; then

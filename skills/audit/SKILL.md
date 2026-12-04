@@ -1,6 +1,6 @@
 ---
 name: audit
-description: Run a full Audit Standard audit of a target (a diff, a path, a module, or the current branch). Use when the user says "audit", "review this", "check this", "verify this", "is this safe", runs /audit, or uses the shorthand "syntax + code + unknowns". Loads the Audit Standard verbatim from its own STANDARD.md, reads the project's INTERFACES.md, gathers liveness evidence via scout, and routes the verdict to a read-only architect.
+description: Run a full Audit Standard audit of a target (a diff, a path, a module, or the current branch). Use ONLY when the operator asks (never on your own, not in Normal mode): the user says "audit", "review this", "check this", "verify this", "is this safe", runs /audit, or uses the shorthand "syntax + code + unknowns". Loads the Audit Standard verbatim from its own STANDARD.md, reads the project's INTERFACES.md, gathers liveness evidence via scout, and routes the verdict to a read-only architect.
 ---
 
 # /audit — Audit Standard runner
@@ -23,7 +23,7 @@ and `review`); they do not run this skill and do not trigger the full standard.
 The design brief lives in `.claude/harness/BRIEF.md`; give it (with "Deviations") to the
 architect as settled design. *Round check:* if STATE.md shows `Review rounds` at 3/3 or a full audit already done for
 this task, do not start another unless the operator asked for it (the only thing that opens a new
-budget). The High-assurance pre-release audit counts against the same budget: if the
+budget). The Careful-mode pre-release audit counts against the same budget: if the
 snapshot diff is empty the earlier full audit stands; if code changed and the budget is
 spent, STOP and ask the operator. *Delta target:* given a prior findings list and a
 `harness review-snapshot diff <id>` output, run the delta mode instead (previous findings

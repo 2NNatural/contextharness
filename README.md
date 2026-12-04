@@ -83,7 +83,7 @@ orchestrator — your strongest model; holds decisions and summaries, not file d
 | `journal` | after every edit and command | Per-session record; warns once when the same command fails three times in a row |
 | `stop-gate` | when the agent tries to finish | Runs the project's trusted `verify.sh`, or blocks once if code changed and nothing was run. Bounded; reports UNVERIFIED rather than looping |
 | `session-state` | session start, resume, after compaction | Git checkpoint at start; restores task state so nobody has to re-explain |
-| `destructive-guard` | before shell commands | Blocks deletes and moves that git could not undo |
+| `destructive-guard` | before shell commands | Deletes and moves that git could not undo: subagents are blocked; on the main thread you get an Allow/Deny prompt showing the command (a guard timeout or crash still blocks). `HARNESS_GUARD_NO_ASK=1` in the hook environment restores the hard block for the main thread |
 | `context-meter` | each prompt | Injects a real `[context: ~N%]` reading at 70/80/90% |
 
 All hooks fail open (a broken guard must never wedge a session) and all are tripwires
@@ -172,6 +172,7 @@ remain available for manual use regardless of the toggle.
 
 ```sh
 bash tests/run-tests.sh        # 188 deterministic tests, sandboxed, no model calls
+bash tests/run-tests.sh --only "T42|T1"   # scoped: skips sections with no id matching the regex (or HARNESS_TEST_ONLY=...); granularity is the section, so other ids in a kept section run but stay unreported
 ```
 
 ```sh

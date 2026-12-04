@@ -6,12 +6,14 @@
 #   tests/guard-msg-tests.sh [--hooks DIR]
 #
 # Checks:
-#   M*  a deny carries the guard name + a DG-* rule id in BOTH channels: stdout JSON
+#   M*  (subagent rows) a deny carries the guard name + a DG-* rule id in BOTH channels: stdout JSON
 #       (permissionDecision deny + permissionDecisionReason) and the first line of stderr; rc 2;
 #       the alternative never suggests moving the command into a script file
 #   I*  a crash shows DG-INTERNAL ("guard FAILED (internal error)"), never "blocked"
 #   L*  decision log: required fields, redaction, rotation, and a broken log dir never changes
 #       rc / stdout / stderr (contract C6)
+#   A*  main thread: a would-be deny is an "ask" (rc 0, JSON, logged as ask); a subagent still gets
+#       the hard deny; HARNESS_GUARD_NO_ASK=1 restores it; a timeout / crash stay hard denies
 #   T*  a self-timeout shows DG-TIMEOUT ("guard TIMED OUT"), never "blocked": one JSON deny, rc 2,
 #       one log row, no child process left; normal verdicts unaffected (batch B1b)
 
@@ -60,6 +62,23 @@ mt_main() {
     IFS='|' read -r nm who tool ck cmd <<<"${c%|*}"
     cmd="${cmd//$'\x02'/$'\n'}"
     rc="$(gt_guard "$hooks" "$tool" "$who" "$ck" "$cmd")"
+    if [ "$who" = M ]; then
+      # main thread: the guard asks the operator (rc 0, permissionDecision ask) instead of a hard deny
+      if [ "$rc" != 0 ]; then bad "M $nm: rc" "expected 0 (ask) got $rc"; continue; fi
+      okjson=0; jq -e . "$GT_OUT" >/dev/null 2>&1 && okjson=1
+      reason="$(jq -r '.hookSpecificOutput.permissionDecisionReason // empty' "$GT_OUT" 2>/dev/null | tr -d '\r')"
+      pd="$(jq -r '.hookSpecificOutput.permissionDecision // empty' "$GT_OUT" 2>/dev/null | tr -d '\r')"
+      chk "M $nm: stdout parses as one JSON object" "$([ "$okjson" = 1 ] && [ "$(jq -s 'length' "$GT_OUT" 2>/dev/null | tr -d '\r')" = 1 ] && echo 1 || echo 0)"
+      chk "M $nm: permissionDecision is ask" "$([ "$pd" = ask ]  && echo 1 || echo 0)" "got '$pd'"
+      chk "M $nm: reason names 'harness destructive-guard $rule' and says the operator may approve" \
+          "$([[ $reason == "Operator approval needed"* && $reason == *"harness destructive-guard $rule: "* ]] && echo 1 || echo 0)" "reason: ${reason:0:160}"
+      chk "M $nm: reason has an alternative and is <= 1000 chars" \
+          "$([[ $reason == *" Instead: "* ]] && [ "${#reason}" -le 1000 ] && echo 1 || echo 0)" "len=${#reason}"
+      chk "M $nm: alternative never suggests a script file" \
+          "$([[ ${reason,,} =~ (into|in)\ a\ (script|file)|script\ file ]] && echo 0 || echo 1)" "$reason"
+      case " $classes " in *" $rule "*) ;; *) classes="$classes $rule"; nclass=$((nclass+1)) ;; esac
+      continue
+    fi
     if [ "$rc" != 2 ]; then bad "M $nm: rc" "expected 2 got $rc"; continue; fi
     okjson=0; jq -e . "$GT_OUT" >/dev/null 2>&1 && okjson=1
     reason="$(jq -r '.hookSpecificOutput.permissionDecisionReason // empty' "$GT_OUT" 2>/dev/null | tr -d '\r')"
@@ -80,6 +99,28 @@ mt_main() {
   done
   chk "M: at least 8 distinct DG- classes covered ($nclass:$classes )" "$([ "$nclass" -ge 8 ] && echo 1 || echo 0)"
 
+  # ---------------- A: main-thread ask / subagent deny / opt-out / allow ----------------
+  rm -rf "$GT_CFG/harness/log"
+  rc="$(gt_guard "$hooks" Bash M P 'rm notes.txt')"; line="$(tail -n1 "$LOG" 2>/dev/null)"
+  reason="$(jq -r '.hookSpecificOutput.permissionDecisionReason // empty' "$GT_OUT" 2>/dev/null | tr -d '\r')"
+  chk "A1 main thread, rm of an untracked file: rc 0, stdout valid JSON, permissionDecision ask, reason has the rule id" \
+      "$([ "$rc" = 0 ] && jq -e '.hookSpecificOutput.permissionDecision=="ask"' "$GT_OUT" >/dev/null 2>&1 && [[ $reason == *"DG-UNTRACKED"* ]] && echo 1 || echo 0)" "rc=$rc reason=$reason"
+  chk "A1 decision log row: verdict ask, rule DG-UNTRACKED, who main, target present" \
+      "$(printf '%s' "$line" | jq -e '.verdict=="ask" and .rule=="DG-UNTRACKED" and .who=="main" and (.targets|length>=1)' >/dev/null 2>&1 && echo 1 || echo 0)" "$line"
+  rm -rf "$GT_CFG/harness/log"
+  rc="$(gt_guard "$hooks" Bash S P 'rm notes.txt')"; line="$(tail -n1 "$LOG" 2>/dev/null)"
+  chk "A2 same command from a subagent: rc 2, permissionDecision deny, log verdict deny" \
+      "$([ "$rc" = 2 ] && jq -e '.hookSpecificOutput.permissionDecision=="deny"' "$GT_OUT" >/dev/null 2>&1 && printf '%s' "$line" | jq -e '.verdict=="deny"' >/dev/null 2>&1 && echo 1 || echo 0)" "rc=$rc $line"
+  GT_XENV=(HARNESS_GUARD_NO_ASK=1)
+  rc="$(gt_guard "$hooks" Bash M P 'rm notes.txt')"
+  chk "A3 HARNESS_GUARD_NO_ASK=1 on the main thread: rc 2, permissionDecision deny" \
+      "$([ "$rc" = 2 ] && jq -e '.hookSpecificOutput.permissionDecision=="deny"' "$GT_OUT" >/dev/null 2>&1 && echo 1 || echo 0)" "rc=$rc"
+  GT_XENV=()
+  rc="$(gt_guard "$hooks" Bash M P 'rm src/a.py')"
+  chk "A5 an allowed command (clean tracked file) prints no JSON: rc 0, empty stdout" "$([ "$rc" = 0 ] && [ ! -s "$GT_OUT" ] && echo 1 || echo 0)" "rc=$rc"
+  rc="$(gt_guard "$hooks" Bash M P 'echo hello')"
+  chk "A5 a command with no delete verb prints no JSON: rc 0, empty stdout" "$([ "$rc" = 0 ] && [ ! -s "$GT_OUT" ] && echo 1 || echo 0)" "rc=$rc"
+
   # ---------------- I: crash -> DG-INTERNAL ----------------
   # Broken dependency, not an edit of the production logic: a copy of the hooks whose
   # harness-lib.sh additionally redefines jq so that building the deny JSON crashes with exit 77.
@@ -96,6 +137,9 @@ mt_main() {
       "$([[ ${reason,,} == *blocked* ]] || [[ "$(jq -r .systemMessage "$GT_OUT" | tr -d '\r')" == *[Bb]locked* ]] || grep -qi blocked "$GT_ERR" && echo 0 || echo 1)"
 
   # ---------------- L: decision log ----------------
+  # (the log, redaction, rotation and byte-identity checks below are about the deny path and its
+  # exact output: they run with the main-thread ask switched off)
+  GT_XENV=(HARNESS_GUARD_NO_ASK=1)
   rm -rf "$GT_CFG/harness/log"
   rc="$(gt_guard "$hooks" Bash M P 'API_TOKEN=sekrit-value-1 DB_PASSWORD="hunter two" rm notes.txt AKIAABCDEFGHIJKLMNOP aaaaaaaaaabbbbbbbbbbccccccccccdddddddddd https://bob:pw9@h.example/x')"
   local line; line="$(tail -n1 "$LOG" 2>/dev/null)"
@@ -172,6 +216,7 @@ mt_main() {
   done
 
   # ---------------- T: self-timeout -> DG-TIMEOUT (batch B1b) ----------------
+  GT_XENV=()   # ask enabled: a timeout on the main thread must still be a hard deny
   # Test-only hang: honoured only with HARNESS_GUARD_TESTING=1. The analysis child records
   # "<child pid> <grandchild pid>" and never finishes; only the watchdog can end it.
   local hp="$GT_BASE/hang.pids" rows0 rows1 t_s t_e p alive=0 npid=0 tmpl
@@ -182,6 +227,8 @@ mt_main() {
   reason="$(jq -r '.hookSpecificOutput.permissionDecisionReason // empty' "$GT_OUT" 2>/dev/null | tr -d '\r')"
   first="$(head -n1 "$GT_ERR" | tr -d '\r')"
   chk "T1 timeout: rc 2" "$([ "$rc" = 2 ] && echo 1 || echo 0)" "rc=$rc"
+  chk "A4 main thread, ask enabled, forced timeout: hard deny (rc 2, permissionDecision deny, never ask)" \
+      "$([ "$rc" = 2 ] && [ "$(jq -r .hookSpecificOutput.permissionDecision "$GT_OUT" | tr -d '\r')" = deny ] && echo 1 || echo 0)" "rc=$rc"
   chk "T1 timeout: the hang hook really ran (pids recorded)" "$([ -s "$hp" ] && echo 1 || echo 0)"
   chk "T1 timeout: answered within the limit + slack (${t_e}s for a 3 s limit)" "$([ "$t_e" -le 15 ] && echo 1 || echo 0)"
   chk "T1 timeout: stdout is exactly one JSON object" "$([ "$(jq -s 'length' "$GT_OUT" 2>/dev/null | tr -d '\r')" = 1 ] && echo 1 || echo 0)" "$(head -c 300 "$GT_OUT")"
@@ -202,6 +249,7 @@ mt_main() {
   tmpl="$(ls "$GT_TEMP"/dg-guard.* 2>/dev/null | wc -l)"
   chk "T1 timeout: no private output files left in TMPDIR" "$([ "$tmpl" = 0 ] && echo 1 || echo 0)" "$tmpl left"
   # The hang hook needs the test flag; without it the hook is inert and verdicts are unchanged.
+  GT_XENV=(HARNESS_GUARD_NO_ASK=1)
   rm -rf "$GT_CFG/harness/log"
   rc1="$(gt_guard "$hooks" Bash M P 'rm notes.txt')"; cp "$GT_OUT" "$GT_BASE/t1.out"; cp "$GT_ERR" "$GT_BASE/t1.err"
   : > "$hp"; rc2="$(HARNESS_GUARD_TEST_HANG="$hp" HARNESS_GUARD_TIMEOUT=abc gt_guard "$hooks" Bash M P 'rm notes.txt')"

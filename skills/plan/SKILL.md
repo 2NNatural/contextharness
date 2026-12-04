@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Turn a plain-English request into a goal, acceptance criteria and an approach before building. Use at the start of any Standard or High-assurance task - a new feature, an integration, a multi-file change, a vague or ambitious request ("make it better", "build me X") - and whenever it is unclear what "done" means. Not needed for small obvious fixes.
+description: Turn a plain-English request into a goal, acceptance criteria and an approach before building. Use in Careful mode (the operator asked for care, or the work deletes/migrates data or cannot be undone) or when the operator asks for a plan. Not for ordinary multi-file changes in Normal mode.
 ---
 
 # plan — sharpen, then commit to what "done" means
@@ -32,21 +32,21 @@ that must always hold (e.g. "total across all accounts never changes"). "Works w
 not a criterion.
 
 ## 5. Approach
-- Light work: skip this.
-- Standard: a short ordered list — files/areas touched, what can run in parallel (only
+- Normal mode: skip this.
+- Careful: a short ordered list — files/areas touched, what can run in parallel (only
   genuinely independent pieces), how each criterion will be checked.
-- High assurance: also name the irreversible steps and the rollback for each. Settle open
+- Careful, irreversible parts: also name the irreversible steps and the rollback for each. Settle open
   technical questions with a small prototype rather than debate.
 
 ## 6. Design brief and design gate (before any code)
-When: High assurance always; Standard when a part is risky (the parts that get non-author
-review); Light never. Write a brief of about one page: goal, acceptance criteria,
+When: Careful only, for the risky part (the parts that get non-author
+review); Normal never. Write a brief of about one page: goal, acceptance criteria,
 approach, files/areas touched, contracts and invariants, risks, proof plan. Save it in
 `.claude/harness/BRIEF.md` (not STATE.md: only the first 2000 bytes of STATE.md are
 re-injected on resume). The auditor reviews the BRIEF, not code.
 - Auditor: `~/.claude/scripts/harness codex-review plan <brief-file>` if
   `~/.claude/codex-routing.on` exists, else `architect` (design review mode: "design
-  review"; not a full audit). High assurance with the toggle on: both, in
+  review"; not a full audit). Codex only when the operator asks: both, in
   parallel, one round.
 - The prompt file (and the `architect` prompt) starts with this fixed header, then the
   brief: "This is a DESIGN review of a brief; no code exists. Object only to things that

@@ -547,7 +547,7 @@ DGCFG="$SANDBOX/dgcfg"; mkdir -p "$DGCFG"
 # MSYS2_ARG_CONV_EXCL: Git Bash would otherwise rewrite a command that starts with a
 # POSIX path (/usr/bin/git …) into a Windows path on its way into jq.
 dgx() { printf '%s' "$(MSYS2_ARG_CONV_EXCL='*' jq -cn --arg t "$1" --arg c "$2" --arg d "${3:-$GP}" --arg s "${4:-dgsess}" '{tool_name:$t,tool_input:{command:$c},cwd:$d,session_id:$s}')" \
-          | CLAUDE_CONFIG_DIR="$DGCFG" bash "$HK/destructive-guard.sh" >/dev/null 2>"$SANDBOX/dg.err"; echo $?; }
+          | HARNESS_GUARD_NO_ASK=1 CLAUDE_CONFIG_DIR="$DGCFG" bash "$HK/destructive-guard.sh" >/dev/null 2>"$SANDBOX/dg.err"; echo $?; }
 dg() { dgx Bash "$@"; }
 dgp() { dgx PowerShell "$@"; }
 [ "$(dg 'rm -rf build')" = 0 ] && pass "T41a removing git-ignored build output is allowed" || fail "T41a blocked build cleanup"
@@ -893,7 +893,7 @@ cds=""; for i in $(seq 1 600); do cds="${cds}cd sub; cd ..; "; done
 t0=$(date +%s); r="$(dg "${cds}rm $NUT")"; el=$(( $(date +%s) - t0 )); [ "$r" = 2 ] || bad="$bad | cd pairs rc=$r"; [ "$el" -lt 40 ] || bad="$bad | cd pairs took ${el}s"
 # (round 4) a command bigger than the Windows argument limit goes to jq on stdin
 dgs() { printf '%s' "$1" | MSYS2_ARG_CONV_EXCL='*' jq -Rsc --arg d "${2:-$GP}" '{tool_name:"Bash",tool_input:{command:.},cwd:$d,session_id:"dgsess"}' \
-          | CLAUDE_CONFIG_DIR="$DGCFG" bash "$HK/destructive-guard.sh" >/dev/null 2>"$SANDBOX/dg.err"; echo $?; }
+          | HARNESS_GUARD_NO_ASK=1 CLAUDE_CONFIG_DIR="$DGCFG" bash "$HK/destructive-guard.sh" >/dev/null 2>"$SANDBOX/dg.err"; echo $?; }
 big=""; while [ "${#big}" -lt 400000 ]; do big="${big}echo \"some text here and there\" > /dev/null; "; done
 t0=$(date +%s); r="$(dgs "${big}rm $NUT")"; el=$(( $(date +%s) - t0 )); [ "$r" = 2 ] && [ "$el" -lt 10 ] || bad="$bad | 400 KB with a verb rc=$r ${el}s"
 t0=$(date +%s); r="$(dgs "$big")"; el=$(( $(date +%s) - t0 )); [ "$r" = 0 ] && [ "$el" -lt 10 ] || bad="$bad | 400 KB without a verb rc=$r ${el}s"

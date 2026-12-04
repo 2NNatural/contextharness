@@ -31,7 +31,7 @@ Otherwise use one `executor`, sequentially.
 6. **Integrate one at a time** onto the working branch, running the project verify recipe
    after each merge. A conflict means the split was wrong: resolve it in one place with
    one owner, do not fan it back out.
-7. **Final pass** on the integrated result: full verify, then `review` for Standard and
+7. **Final pass** on the integrated result: full verify, then `review` for Careful and
    above. Remove finished worktrees.
 
 For competing designs: write the scoring rubric before spawning, keep it from the

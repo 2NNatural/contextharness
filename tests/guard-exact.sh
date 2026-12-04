@@ -80,6 +80,8 @@ ge_specials() {   # <hooks> <outdir>
 
 ge_main() {
   local limit=0 keep=0 t0=$SECONDS side hk n
+  # byte-exact old-vs-new comparison: the main-thread "ask" answer is a deliberate difference, so this runner keeps the hard-deny behaviour
+  export HARNESS_GUARD_NO_ASK=1
   while [ $# -gt 0 ]; do
     if pl_opt "$@"; then shift "$PL_SHIFT"; continue; fi
     case "$1" in
