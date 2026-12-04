@@ -9,7 +9,11 @@ AGENTS_DIR="${CLAUDE_DIR}/agents"
 SKILLS_SRC="${REPO_DIR}/skills"
 SKILLS_DIR="${CLAUDE_DIR}/skills"
 CLAUDE_MD="${CLAUDE_DIR}/CLAUDE.md"
-RULES_FILE="${REPO_DIR}/routing-rules.md"
+# One shared core (both vendors) plus a short per-vendor addendum; build_block wraps them in markers.
+CORE_DIR="${REPO_DIR}/core"
+RULES_FILE="${CORE_DIR}/CORE.md"
+CLAUDE_ADDENDUM="${CORE_DIR}/CLAUDE.md"
+CODEX_ADDENDUM="${CORE_DIR}/CODEX.md"
 HOOKS_SRC="${REPO_DIR}/hooks"
 HOOKS_DIR="${CLAUDE_DIR}/hooks"
 SETTINGS_FILE="${CLAUDE_DIR}/settings.json"
@@ -80,6 +84,7 @@ TOP_FABLE_ID="${TOP_FABLE_PIN%%\[*}"
 
 H_HOME="${CLAUDE_DIR}/harness"
 BACKUP_ROOT="${H_HOME}/backups"
+NL_CLAUDE="${H_HOME}/nl-added.claude"; NL_CODEX="${H_HOME}/nl-added.codex"
 VERSION="$(cat "${REPO_DIR}/VERSION" 2>/dev/null || echo unknown)"
 WORKFLOW_HOOKS="journal stop-gate session-state"
 ALL_HOOKS="context-meter destructive-guard ${WORKFLOW_HOOKS}"
@@ -87,6 +92,7 @@ ALL_HOOKS="context-meter destructive-guard ${WORKFLOW_HOOKS}"
 # (registrations in every matcher it was registered under, and the script file).
 LEGACY_HOOKS="ops-guard"
 CODEX_HOME_DIR="${CODEX_HOME:-${HOME}/.codex}"
+CODEX_MD="${CODEX_HOME_DIR}/AGENTS.md"
 
 usage() {
   cat <<USAGE
@@ -97,7 +103,7 @@ ContextHarness ${VERSION} installer
   ./install.sh --with-workflow-hooks   journal, stop-gate, session-state
   ./install.sh --with-context-hook | --with-destructive-guard
   ./install.sh --remove-workflow-hooks | --remove-context-hook | --remove-destructive-guard
-  ./install.sh --with-codex-agents   also install the portable core into ${CODEX_HOME_DIR}/AGENTS.md
+  ./install.sh --with-codex-agents   also install the shared core (Codex addendum) into ${CODEX_HOME_DIR}/AGENTS.md
   ./install.sh --top-model fable|opus  override strongest-tier auto-detection
   ./install.sh --rollback            restore the state from before the last install
   ./install.sh --uninstall           remove everything this installer added (your own settings are kept)
@@ -310,15 +316,21 @@ remove_hook() {
 }
 
 # Insert-or-replace the marked block in a file, preserving everything outside it.
-install_block() {
-  local target="$1" rules="$2" what="$3" starts ends start_line end_line tmp
+install_block() {   # install_block <target> <block file> <label> <flag: "we added the final newline">
+  local target="$1" rules="$2" what="$3" nlflag="$4" starts ends start_line end_line tmp
   mkdir -p "$(dirname "${target}")"
   touch "${target}"
   # Whole-line, fixed-string marker counts (grep -c exits 1 on zero matches; tolerate it).
   starts=$(grep -cxF "${START_MARKER}" "${target}" || true)
   ends=$(grep -cxF "${END_MARKER}" "${target}" || true)
   if [ "${starts}" -eq 0 ] && [ "${ends}" -eq 0 ]; then
-    if [ -s "${target}" ]; then printf '\n' >> "${target}"; fi
+    # No separator line: --uninstall takes out exactly the block and the file is as before. A last
+    # line without a newline gets one (the marker must start its own line); the flag file records
+    # that, so strip_block can take that newline out again (byte-exact round trip).
+    rm -f "${nlflag:?}"
+    if [ -s "${target}" ] && [ -n "$(tail -c 1 "${target}")" ]; then
+      printf '\n' >> "${target}"; mkdir -p "$(dirname "${nlflag}")"; : > "${nlflag}"
+    fi
     cat "${rules}" >> "${target}"
     echo "appended ${what} block to ${target}"
   elif [ "${starts}" -eq 1 ] && [ "${ends}" -eq 1 ]; then
@@ -328,19 +340,11 @@ install_block() {
       echo "error: harness markers are out of order in ${target}; fix the file by hand and re-run" >&2
       exit 1
     fi
-    # Markers and filename go through the environment (awk -v would mangle
-    # backslashes) and are matched as whole lines only.
+    # head/tail copy the lines outside the block byte for byte (CR, a missing final
+    # newline and trailing blank lines included); only the block itself is replaced.
     tmp="$(mktemp)"
-    START="${START_MARKER}" END="${END_MARKER}" RULES="${rules}" awk '
-      $0 == ENVIRON["START"] {
-        skip = 1
-        while ((r = (getline line < ENVIRON["RULES"])) > 0) print line
-        if (r < 0) { print "error: cannot read rules file" > "/dev/stderr"; exit 1 }
-        close(ENVIRON["RULES"]); next
-      }
-      $0 == ENVIRON["END"] && skip { skip = 0; next }
-      !skip { print }
-    ' "${target}" > "${tmp}"
+    { head -n "$((start_line - 1))" "${target}"; cat "${rules}"; tail -n "+$((end_line + 1))" "${target}"; } > "${tmp}" \
+      || { rm -f "${tmp:?}"; echo "error: cannot rewrite ${target}" >&2; exit 1; }
     # Write through the existing inode (not mv): preserves permissions,
     # ownership, and symlinked files (dotfile-repo setups).
     cat "${tmp}" > "${target}"
@@ -351,17 +355,38 @@ install_block() {
     exit 1
   fi
 }
-strip_block() {
-  local target="$1" tmp
+strip_block() {   # strip_block <target> [flag written by install_block]
+  local target="$1" nlflag="${2:-}" tmp s e n
   [ -f "${target}" ] || return 0
   [ "$(grep -cxF "${START_MARKER}" "${target}" || true)" -eq 1 ] && [ "$(grep -cxF "${END_MARKER}" "${target}" || true)" -eq 1 ] || return 0
+  s=$(grep -nxF "${START_MARKER}" "${target}" | cut -d: -f1); e=$(grep -nxF "${END_MARKER}" "${target}" | cut -d: -f1)
+  [ "${s}" -lt "${e}" ] || return 0
   tmp="$(mktemp)"
-  START="${START_MARKER}" END="${END_MARKER}" awk '
-    $0 == ENVIRON["START"] { skip = 1; next }
-    $0 == ENVIRON["END"] && skip { skip = 0; next }
-    !skip { print }' "${target}" > "${tmp}"
+  { head -n "$((s - 1))" "${target}"; tail -n "+$((e + 1))" "${target}"; } > "${tmp}"
+  # The block was last and install_block added the newline before it: drop that newline again.
+  if [ -n "${nlflag}" ] && [ -e "${nlflag}" ] && [ -z "$(tail -n "+$((e + 1))" "${target}")" ] \
+     && [ -s "${tmp}" ] && [ -z "$(tail -c 1 "${tmp}")" ]; then
+    n=$(wc -c < "${tmp}" | tr -d ' '); head -c "$((n - 1))" "${tmp}" > "${tmp}.nl" && cat "${tmp}.nl" > "${tmp}"; rm -f "${tmp:?}.nl"
+  fi
+  [ -z "${nlflag}" ] || rm -f "${nlflag:?}"
   cat "${tmp}" > "${target}"; rm -f "${tmp:?}"
   echo "removed harness block from ${target}"
+}
+# markers_ok <file>: absent, no markers, or exactly one start/end pair in order. Otherwise
+# prints why and fails. Run on every target BEFORE anything is written.
+markers_ok() {
+  local f="$1" s e sl el
+  [ -e "${f}" ] || return 0
+  [ -f "${f}" ] && [ -r "${f}" ] && [ -w "${f}" ] || { echo "error: ${f} is not a readable, writable file; refusing to install" >&2; return 1; }
+  s=$(grep -cxF "${START_MARKER}" "${f}" || true); e=$(grep -cxF "${END_MARKER}" "${f}" || true)
+  [ "${s}" -eq 0 ] && [ "${e}" -eq 0 ] && return 0
+  if [ "${s}" -eq 1 ] && [ "${e}" -eq 1 ]; then
+    sl=$(grep -nxF "${START_MARKER}" "${f}" | cut -d: -f1); el=$(grep -nxF "${END_MARKER}" "${f}" | cut -d: -f1)
+    [ "${sl}" -lt "${el}" ] && return 0
+    echo "error: harness markers are out of order in ${f}; fix the file by hand and re-run" >&2; return 1
+  fi
+  echo "error: expected exactly one harness block in ${f}, found ${s} start / ${e} end marker(s); refusing to edit — fix the file by hand and re-run" >&2
+  return 1
 }
 
 # Everything this installer owns, relative to CLAUDE_DIR. Operator data (trust
@@ -372,18 +397,28 @@ managed_paths() {
   for d in "${SKILLS_SRC}"/*/; do [ -d "$d" ] && echo "skills/$(basename "$d")"; done
   for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
-  echo "harness/VERSION"; echo "harness/codex-tiers"
+  echo "harness/VERSION"; echo "harness/codex-tiers"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
   echo "CLAUDE.md"; echo "settings.json"
 }
 snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
   local ts dir list p old
-  ts="$(date +%Y%m%d%H%M%S)"; dir="${BACKUP_ROOT}/${ts}"
+  ts="$(date +%Y%m%d%H%M%S)"
   [ -d "${CLAUDE_DIR}" ] || mkdir -p "${CLAUDE_DIR}"
-  mkdir -p "${dir}"; list="$(mktemp)"
+  mkdir -p "${BACKUP_ROOT}"
+  # One new, empty directory per operation: <timestamp>-NN, claimed with a plain mkdir (fails if it
+  # exists), so two runs in the same second never share one and no file of an earlier run (e.g. its
+  # Codex copy) leaks into this backup. "-NN" sorts after an older bare <timestamp> and in run order.
+  dir=""; for n in $(seq -w 0 99); do mkdir "${BACKUP_ROOT}/${ts}-${n}" 2>/dev/null && { dir="${BACKUP_ROOT}/${ts}-${n}"; break; }; done
+  [ -n "${dir}" ] || { echo "error: cannot create a backup directory under ${BACKUP_ROOT}" >&2; exit 1; }
+  list="$(mktemp)"
   while IFS= read -r p; do [ -e "${CLAUDE_DIR}/${p}" ] && echo "${p}"; done < <(managed_paths) > "${list}"
   if [ -s "${list}" ]; then tar -C "${CLAUDE_DIR}" -cf "${dir}/files.tar" -T "${list}" 2>/dev/null || true; fi
   cp "${list}" "${dir}/manifest"; rm -f "${list:?}"
   cat "${H_HOME}/VERSION" > "${dir}/from-version" 2>/dev/null || true
+  # Codex rules file, only when this run may change it: its exact bytes, or a note that it did not exist.
+  if [ "${CODEX_MANAGED:-0}" -eq 1 ]; then
+    if [ -f "${CODEX_MD}" ]; then cp "${CODEX_MD}" "${dir}/codex-AGENTS.md"; else : > "${dir}/codex-absent"; fi
+  fi
   # Keep the newest five. awk, not `head -n -5`: BSD head (macOS) rejects negative counts.
   # shellcheck disable=SC2012
   ls -1d "${BACKUP_ROOT}"/*/ 2>/dev/null | sort | awk '{a[NR]=$0} END{for(i=1;i<=NR-5;i++) print a[i]}' | while IFS= read -r old; do
@@ -394,11 +429,12 @@ remove_managed() {
   local p name
   for name in ${ALL_HOOKS}; do unregister_hook "${name}" || true; done
   for name in ${LEGACY_HOOKS}; do unregister_hook "${name}" "${HOOKS_DIR}/${name}.sh" || true; done
+  # Strip first: it reads (and clears) the "added a final newline" flag, which is a managed path.
+  strip_block "${CLAUDE_MD}" "${NL_CLAUDE}"
   while IFS= read -r p; do
     case "${p}" in CLAUDE.md|settings.json|'') continue ;; esac
     rm -rf "${CLAUDE_DIR:?}/${p:?}"
   done < <(managed_paths)
-  strip_block "${CLAUDE_MD}"
 }
 
 # ============================ uninstall / rollback ============================
@@ -413,13 +449,22 @@ if [ "${UNINSTALL}" -eq 1 ] || [ "${ROLLBACK}" -eq 1 ]; then
     remove_managed
     # settings.json and CLAUDE.md come back exactly as they were, if they existed.
     if [ -f "${latest}files.tar" ]; then tar -C "${CLAUDE_DIR}" -xf "${latest}files.tar"; fi
+    # ~/.codex/AGENTS.md: back exactly as it was, or (it did not exist) our block taken out
+    # and the file removed if nothing else is left in it. Untouched if that run did not manage it.
+    if [ -f "${latest}codex-AGENTS.md" ]; then
+      mkdir -p "$(dirname "${CODEX_MD}")"; cat "${latest}codex-AGENTS.md" > "${CODEX_MD}"; echo "restored ${CODEX_MD}"
+    elif [ -e "${latest}codex-absent" ] && [ -f "${CODEX_MD}" ]; then
+      strip_block "${CODEX_MD}" "${NL_CODEX}"
+      if [ ! -s "${CODEX_MD}" ]; then rm -f "${CODEX_MD:?}"; echo "removed ${CODEX_MD} (it did not exist before)"; fi
+    fi
     was="$(cat "${latest}from-version" 2>/dev/null)"; [ -n "${was}" ] || was="none (v1 or not installed)"
     case "${latest}" in "${BACKUP_ROOT}"/2*) rm -rf "${latest:?}" ;; esac
     echo "rolled back to the state before the last install (harness version then: ${was})."
     echo "Restart Claude Code for it to take effect."
     exit 0
   fi
-  snapshot
+  CODEX_MANAGED=1; snapshot
+  strip_block "${CODEX_MD}" "${NL_CODEX}"
   remove_managed
   echo "uninstalled. Your own CLAUDE.md content, settings, Codex toggle, trust list and lesson ledger were left in place."
   echo "A backup of what was removed is under ${BACKUP_ROOT} (./install.sh --rollback restores it)."
@@ -466,24 +511,26 @@ fi
 # Sanity checks. Also catches invocation via a symlink, where BASH_SOURCE
 # resolves to the link's directory instead of the repo.
 [ -d "${REPO_DIR}/agents" ] || { echo "error: ${REPO_DIR}/agents not found — run install.sh from inside the repo (not via a symlink)" >&2; exit 1; }
-[ -f "${RULES_FILE}" ] && [ -r "${RULES_FILE}" ] && has_any_read_bit "${RULES_FILE}" \
-  || { echo "error: cannot read ${RULES_FILE}" >&2; exit 1; }
+for f in "${RULES_FILE}" "${CLAUDE_ADDENDUM}" "${CODEX_ADDENDUM}"; do
+  [ -f "${f}" ] && [ -r "${f}" ] && has_any_read_bit "${f}" \
+    || { echo "error: cannot read ${f}" >&2; exit 1; }
+done
 
-# Refuse to touch a malformed CLAUDE.md BEFORE changing anything else.
-if [ -f "${CLAUDE_MD}" ]; then
-  pre_s=$(grep -cxF "${START_MARKER}" "${CLAUDE_MD}" || true); pre_e=$(grep -cxF "${END_MARKER}" "${CLAUDE_MD}" || true)
-  if ! { [ "${pre_s}" -eq 0 ] && [ "${pre_e}" -eq 0 ]; } && ! { [ "${pre_s}" -eq 1 ] && [ "${pre_e}" -eq 1 ]; }; then
-    echo "error: expected exactly one harness block in ${CLAUDE_MD}, found ${pre_s} start / ${pre_e} end marker(s); refusing to edit — fix the file by hand and re-run" >&2
-    exit 1
-  fi
-fi
+# Refuse to touch a malformed CLAUDE.md or Codex AGENTS.md BEFORE changing anything else.
+markers_ok "${CLAUDE_MD}" || exit 1
+CODEX_MANAGED="${WITH_CODEX_AGENTS}"
+if [ "${CODEX_MANAGED}" -eq 1 ]; then markers_ok "${CODEX_MD}" || exit 1; fi
 
-# Normalize the rules file's line endings (Windows checkouts may carry CRLF) so
-# every code path emits LF-only and re-runs stay byte-identical.
-NORMALIZED_RULES_FILE="$(mktemp)"
-trap 'rm -f "${NORMALIZED_RULES_FILE:?}"' EXIT
-tr -d '\r' < "${RULES_FILE}" > "${NORMALIZED_RULES_FILE}"
-RULES_FILE="${NORMALIZED_RULES_FILE}"
+# Build each vendor's block from the ONE shared core plus its addendum, wrapped in the
+# markers. Line endings are normalized (Windows checkouts may carry CRLF) so every code
+# path emits LF-only and re-runs stay byte-identical.
+build_block() {   # build_block <addendum> <out>
+  { printf '%s\n' "${START_MARKER}"; cat "${RULES_FILE}" "$1"; printf '%s\n' "${END_MARKER}"; } | tr -d '\r' > "$2"
+}
+CLAUDE_BLOCK="$(mktemp)"; CODEX_BLOCK="$(mktemp)"
+trap 'rm -f "${CLAUDE_BLOCK:?}" "${CODEX_BLOCK:?}"' EXIT
+build_block "${CLAUDE_ADDENDUM}" "${CLAUDE_BLOCK}"
+build_block "${CODEX_ADDENDUM}" "${CODEX_BLOCK}"
 
 # 0. Snapshot what is about to be replaced, so --rollback can undo this run.
 snapshot
@@ -556,7 +603,7 @@ if [ "${TOP_MODEL}" = "opus" ]; then
     case "${line}" in
       "model: "*) printf 'model: opus\n' ;;
       "description: "*)
-        printf 'description: Maximum-capability reasoner in a fresh isolated context. Reserve for the hardest isolated jobs — bulk analysis too large to hold in the main thread (whole-codebase audits, huge log/diff digests, cross-cutting multi-system reasoning) or problems the architect explicitly could not crack. Expensive; use only when scout/architect are insufficient.\n'
+        printf 'description: Last resort, expensive, read-only, fresh context — material too big for the main thread, or architect failed.\n'
         ;;
       *) printf '%s\n' "${line}" ;;
     esac
@@ -567,13 +614,11 @@ if [ "${TOP_MODEL}" = "opus" ]; then
 fi
 
 # 2. Core rules block in CLAUDE.md (everything outside the markers is preserved).
-install_block "${CLAUDE_MD}" "${RULES_FILE}" "routing rules"
+install_block "${CLAUDE_MD}" "${CLAUDE_BLOCK}" "core rules" "${NL_CLAUDE}"
 
 # 3. Optional: portable core for Codex CLI sessions.
 if [ "${WITH_CODEX_AGENTS}" -eq 1 ]; then
-  CODEX_BLOCK="$(mktemp)"; tr -d '\r' < "${REPO_DIR}/codex/AGENTS.block.md" > "${CODEX_BLOCK}"
-  install_block "${CODEX_HOME_DIR}/AGENTS.md" "${CODEX_BLOCK}" "portable core"
-  rm -f "${CODEX_BLOCK:?}"
+  install_block "${CODEX_MD}" "${CODEX_BLOCK}" "portable core" "${NL_CODEX}"
 fi
 
 ORCH_MODEL="${TOP_FABLE_PIN}"; [ "${TOP_MODEL}" = "opus" ] && ORCH_MODEL="opus"

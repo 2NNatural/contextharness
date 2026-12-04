@@ -1,4 +1,4 @@
-# ContextHarness v2 — Architecture
+# ContextHarness v3 — Architecture
 
 ## Design stance
 
@@ -18,13 +18,25 @@ Three findings from the audit and research drive everything here.
    context isolation and for independence (the checker is not the author), and adds
    exactly one agent.
 
+## v3 layout
+
+`core/CORE.md` is the single source of truth (rules shared by Claude Code and Codex);
+`core/CLAUDE.md` and `core/CODEX.md` are short vendor addenda. `install.sh` writes each block
+(start marker + CORE + addendum + end marker) into the `<!-- model-harness:start/end -->`
+region of `~/.claude/CLAUDE.md` and, with `--with-codex-agents`, `~/.codex/AGENTS.md`; other
+blocks are untouched. Always-loaded size is about 1,230 tokens for Claude (was ~2,530) and
+~650 for Codex; T42a/T42a2 enforce byte budgets and T42g checks both blocks come from the same
+core. `destructive-guard` skips its analysis child for commands with no quotes, `$`, backslash,
+glob or delete verb (same verdict, faster); `stop-gate` now handles CRLF output from Windows
+`jq` builds. `routing-rules.md` and `codex/AGENTS.block.md` are gone.
+
 ## Layers
 
 ```
 operator (plain English)
    │
-always-on core  (routing-rules.md → CLAUDE.md block, size-budgeted by a test)
-   │   routing table · rigor modes · definition of done · autonomy & escalation · report shape
+always-on core  (core/CORE.md + vendor addendum → CLAUDE.md / AGENTS.md block, byte-budgeted by a test)
+   │   modes · definition of done · autonomy & escalation · report shape
    │
 skills (loaded on demand)          agents (isolated contexts)        hooks (deterministic)
    plan      sharpen + criteria       scout     haiku  read           journal      record edits/commands/failures
@@ -39,17 +51,14 @@ scripts/harness  (one CLI: detect · trust-verify · stats · lessons · codex-r
 bench/           (reproducible baseline-vs-candidate evaluation)
 ```
 
-## Rigor modes (selected by the orchestrator, never by the operator)
+## Modes (selected by the orchestrator, never by the operator)
 
 | Mode | When | What it adds |
 |---|---|---|
-| Light | small, reversible, one area, obvious check | do it, run the check, report |
-| Standard | features, integrations, multi-file changes | acceptance criteria first, project verify recipe, STATE.md checkpoint, non-author review of risky parts |
-| High assurance | money, auth/security, data migration/loss, concurrency, irreversible or production-facing actions, broad architecture | Standard + written plan challenged before build, invariants/property tests, `verifier` adversarial pass, `audit` standard, cross-vendor review when Codex is on |
+| Normal (default) | everything else | scoped checks on what changed, independent check of any non-trivial change, report |
+| Careful | asked ("be careful", "review", "audit"), or work that deletes/migrates data or is irreversible | acceptance criteria and risky design agreed before code, invariants tested for money/data logic, one independent review, STATE.md checkpoints |
 
-Escalate one mode when: the change touches something on the High list, a check fails twice,
-the diff grows past what was planned, or the request turns out to be ambiguous in a way that
-changes the outcome. Never de-escalate mid-task.
+Both vendors use the same two modes (they come from `core/CORE.md`).
 
 ## Verification-first, enforced
 
@@ -75,7 +84,7 @@ changes the outcome. Never de-escalate mid-task.
 ## State and recovery
 
 - `.claude/harness/STATE.md` per project: goal, acceptance criteria, decisions, done/next.
-  Written by the orchestrator at milestones in Standard and High modes.
+  Written by the orchestrator at milestones in Careful mode and multi-session work.
 - `session-state` hook (SessionStart): on resume or after compaction it injects STATE.md
   plus the journal summary (files touched, last verification result). On a fresh start it
   injects one line pointing at unfinished state, not the content.
@@ -94,8 +103,10 @@ and `install.sh --rollback` restores the previous one.
 
 ## Model routing
 
-v1 routing table, effort defaults and escalation ladder are kept. Additions: mode-aware
-review routing (no reviewer for Light), `verifier` for adversarial QA, and
+The routing table is no longer in the always-on block; agent `description:` lines (always
+loaded anyway) carry routing, and the agent-to-model line lives in `core/CLAUDE.md`. The main
+thread does small edits (1-2 known files), quick answers and short commands itself; `executor`
+is for larger or multi-file changes and noisy commands. Additions: `verifier` for adversarial QA, and
 `harness stats` which reads real per-model spend from session transcripts so routing
 changes can be argued from measurements. Codex stays toggle-gated and read-only; the
 invocation path becomes a tested wrapper around `codex exec` (read-only sandbox) instead

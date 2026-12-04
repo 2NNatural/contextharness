@@ -139,7 +139,7 @@ sg_last_change() {
 # A shell command that may have written files counts too (sed -i, >, cp ...), and so
 # does an unreadable (torn) journal record: when unsure, let the git check decide.
 [ -s "${J}" ] || exit 0
-did="$(h_jlines <"${J}" | jq -rs '[.[]|select(.k=="edit" or .k=="corrupt" or (.k=="exec" and (.ev or .w)))]|length' 2>/dev/null)"
+did="$(h_jlines <"${J}" | jq -rs '[.[]|select(.k=="edit" or .k=="corrupt" or (.k=="exec" and (.ev or .w)))]|length' 2>/dev/null)"; did="${did%$'\r'}"   # jq without -b (Windows) ends lines in CR LF
 [ "${did:-0}" -gt 0 ] || exit 0
 
 # Nothing to verify. But a trusted recipe that was modified or removed (it is excluded
@@ -221,10 +221,10 @@ if [ "${ingit}" = 1 ]; then
   sg_cf_prime "${root}" "${start}"
   [ -n "$(h_changed_files "${root}" "${start}" | sg_changed)" ] || allow  # no code changes on disk or in new commits
   # A deleted file has no mtime: it counts as changed at the latest edit / may-write record.
-  lw="$(h_jlines <"${J}" | jq -rs '[.[]|select(.k=="edit" or (.k=="exec" and .w))|.t]|max // 0' 2>/dev/null)"
+  lw="$(h_jlines <"${J}" | jq -rs '[.[]|select(.k=="edit" or (.k=="exec" and .w))|.t]|max // 0' 2>/dev/null)"; lw="${lw%$'\r'}"
   last_change="$(sg_last_change "${root}" "${start}" "${lw}")"
 else
-  last_change="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}|if .k==\"corrupt\" then 1 else .t end]|max // 0" 2>/dev/null)"
+  last_change="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}|if .k==\"corrupt\" then 1 else .t end]|max // 0" 2>/dev/null)"; last_change="${last_change%$'\r'}"
   [ "${last_change:-0}" -gt 0 ] || allow
 fi
 cur="$(fingerprint)"
@@ -290,7 +290,7 @@ fi
 # made via shell).
 ran="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" --argjson since "${last_change:-0}" "${nj_defs}"'
     (to_entries | map(select(.value | .k=="corrupt" or codeedit)) | (last // {key:-1}) | .key) as $i
-    | [to_entries[] | select(.key > $i) | .value | select(.k=="exec" and .ev and .ok and .t >= $since)] | length' 2>/dev/null)"
+    | [to_entries[] | select(.key > $i) | .value | select(.k=="exec" and .ev and .ok and .t >= $since)] | length' 2>/dev/null)"; ran="${ran%$'\r'}"
 if [ "${ran:-0}" -gt 0 ]; then
   printf '%s' "${cur}" >"${H_STATE}/verified"
   sg_now; printf 'EXERCISED at %s (commands were run after the last change; no project verify recipe)\n' "${SG_NOW}" >"${H_STATE}/verify.last"
@@ -300,7 +300,7 @@ note=""
 [ "${status}" = "untrusted" ] && note=" (A verify recipe exists but has not been trusted, so it was not run.)"
 # No edit-tool event on a code file: the change came from a shell command that may
 # write files, or from outside this session. Say exactly that rather than "You changed code".
-edits="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}]|length" 2>/dev/null)"
+edits="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}]|length" 2>/dev/null)"; edits="${edits%$'\r'}"
 # Never block without naming a file. In git the list is the changed files; outside git it
 # is the code files the journal recorded inside the project. Only an unreadable journal
 # record has no name — say that instead of printing an empty list.

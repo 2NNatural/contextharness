@@ -1,6 +1,6 @@
 # ContextHarness
 
-**Version 2.0.0** · a general-purpose harness for Claude Code (with optional OpenAI Codex
+**Version 3.0.0** ("lean"; see [docs/V3-MIGRATION.md](docs/V3-MIGRATION.md)) · a general-purpose harness for Claude Code (with optional OpenAI Codex
 review) that lets a nontechnical operator describe what they want in plain English and get
 back work that has been shown to function — at the lowest model cost that does the job.
 
@@ -11,8 +11,10 @@ Three ideas, in order of importance:
 2. **Cheapest capable model for each kind of work.** The main thread orchestrates; reading,
    implementing, testing and deep reasoning go to subagents pinned to the right model, each
    with a disposable context.
-3. **Rigor in proportion to risk.** A one-line fix gets a quick check. Money, security,
-   data deletion and production get a plan, invariant tests and an independent review.
+3. **Rigor in proportion to risk.** Normal mode (default) gives a quick, scoped check by a
+   separate checker. Careful mode (when you ask, or work that deletes or migrates data or
+   cannot be undone) adds criteria and design agreed first, invariant tests for money or
+   data logic, and one independent review.
 
 Start here: **[Operator guide](docs/OPERATOR-GUIDE.md)** (no engineering background needed).
 
@@ -24,6 +26,7 @@ Start here: **[Operator guide](docs/OPERATOR-GUIDE.md)** (no engineering backgro
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | The evaluation suite and measured baseline-vs-upgrade results |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | What it does not do, and what to build next |
 | [docs/REPORT.md](docs/REPORT.md) | Implementation report: what is implemented, tested, verified, and not |
+| [docs/V3-MIGRATION.md](docs/V3-MIGRATION.md) | What changed in v3 and what to do when upgrading from v2 |
 | [CHANGELOG.md](CHANGELOG.md) | Every meaningful change from v1, and migration steps |
 | [CONTEXT.md](CONTEXT.md) · [PROGRESS.md](PROGRESS.md) · [ROADMAP.md](ROADMAP.md) | This repo's own session memory, history and what's-next |
 
@@ -53,7 +56,7 @@ with `--top-model fable|opus`), then prints the one `/model` command to run.
 | `./install.sh --with-workflow-hooks` | journal, stop-gate, session-state |
 | `./install.sh --with-context-hook` / `--with-destructive-guard` | the two v1 hooks individually |
 | `./install.sh --remove-workflow-hooks` (etc.) | remove a hook group |
-| `./install.sh --with-codex-agents` | also write the portable core into `~/.codex/AGENTS.md` |
+| `./install.sh --with-codex-agents` | also write the Codex block (core + Codex addendum) into `~/.codex/AGENTS.md` |
 | `./install.sh --rollback` | restore the state from before the last install |
 | `./install.sh --uninstall` | remove everything the installer added; your own settings stay |
 | `cd <project> && <harness>/install.sh --init-inventory` | create `INTERFACES.md` for audits |
@@ -114,6 +117,11 @@ being trusted, is not run automatically, and only the operator can re-trust it.
 
 ## Model routing
 
+The always-on block no longer carries a routing table; each agent's `description:` line
+carries its routing. The main thread makes small edits (1-2 known files), quick answers and
+short commands itself; `executor` is for larger or multi-file changes and noisy commands.
+Any non-trivial change is checked by a `verifier` that did not write it.
+
 | Work | Agent | Model | Default effort |
 |---|---|---|---|
 | Search, reading, digesting logs/diffs/docs | `scout` | haiku | low |
@@ -129,7 +137,7 @@ policy" (the `routing-refresh` skill: live sources only, price/performance front
 role, diff shown before anything is applied).
 
 Tune it: edit `description:` (how eagerly an agent is used), `model:` or `effort:` in
-`agents/*.md`, or the policy in `routing-rules.md`, then re-run `./install.sh`.
+`agents/*.md`, or the rules in `core/CORE.md` / `core/CLAUDE.md`, then re-run `./install.sh`.
 
 ## Audits
 
@@ -171,7 +179,7 @@ remain available for manual use regardless of the toggle.
 ## Tests and benchmark
 
 ```sh
-bash tests/run-tests.sh        # 188 deterministic tests, sandboxed, no model calls
+bash tests/run-tests.sh        # ~230 deterministic tests, sandboxed, no model calls
 bash tests/run-tests.sh --only "T42|T1"   # scoped: skips sections with no id matching the regex (or HARNESS_TEST_ONLY=...); granularity is the section, so other ids in a kept section run but stay unreported
 ```
 
@@ -190,13 +198,13 @@ found.
 
 | Path | Purpose |
 |---|---|
-| `routing-rules.md` | The always-loaded core block installed into `~/.claude/CLAUDE.md` |
+| `core/CORE.md` | Single source of truth: rules shared by Claude Code and Codex |
+| `core/CLAUDE.md` · `core/CODEX.md` | Short Claude-only and Codex-only addenda; the installer builds each block as core + addendum |
 | `agents/` | scout, executor, verifier, architect, oracle |
 | `skills/` | plan, verify, review, audit (+ `STANDARD.md`), learn, parallel, routing-refresh |
 | `hooks/` | the six hooks and their shared library |
 | `scripts/harness` | the CLI · `scripts/codex-refresh.sh` Codex CLI/broker refresh |
 | `config/codex-tiers` | Codex model/effort table |
-| `codex/AGENTS.block.md` | portable core for Codex CLI sessions |
 | `templates/INTERFACES.md` | interface-inventory template for audits |
 | `install.sh` | idempotent installer with rollback |
 | `tests/` | deterministic suite and live contract test |

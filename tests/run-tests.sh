@@ -4,8 +4,12 @@
 set -u
 
 REPO="${HARNESS_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-SANDBOX=$(mktemp -d)
-trap 'rm -rf "$SANDBOX"' EXIT
+# Abort before any test if the sandbox cannot be created: an empty SANDBOX would point every
+# "$SANDBOX/..." path at the filesystem root.
+SANDBOX="$(mktemp -d 2>/dev/null)" || SANDBOX=""
+case "$SANDBOX" in /?*) ;; *) echo "FATAL: cannot create a sandbox directory (mktemp -d failed; is TMPDIR writable?); no test was run" >&2; exit 2 ;; esac
+[ -d "$SANDBOX" ] && [ -w "$SANDBOX" ] || { echo "FATAL: sandbox $SANDBOX is not a writable directory; no test was run" >&2; exit 2; }
+trap 'rm -rf "${SANDBOX:?}"' EXIT
 # Skip install.sh's live tier probe for the whole suite: it shells out to the
 # real `claude` CLI (up to 25s) on every run without --top-model, ~21 times.
 # The T16 and T20 tests explicitly unset it so they still exercise the real fallback path.
@@ -94,8 +98,8 @@ grep -qx -- '<!-- model-harness:start -->' "$H/.claude/CLAUDE.md" && pass "T5 ma
 # T6 rules-file update flows through on re-run
 W="$SANDBOX/repo"; cp -R "$REPO" "$W"; rm -rf "$W/.claude" "$W/.git"
 H="$SANDBOX/t6"; mkdir -p "$H"; HOME="$H" bash "$W/install.sh" >/dev/null 2>&1
-sed 's/^# ContextHarness$/# ContextHarness v2-marker/' "$W/routing-rules.md" > "$W/routing-rules.md.new" \
-  && mv "$W/routing-rules.md.new" "$W/routing-rules.md"
+sed 's/^# ContextHarness$/# ContextHarness v2-marker/' "$W/core/CORE.md" > "$W/core/CORE.md.new" \
+  && mv "$W/core/CORE.md.new" "$W/core/CORE.md"
 HOME="$H" bash "$W/install.sh" >/dev/null 2>&1
 grep -q 'Harness v2' "$H/.claude/CLAUDE.md" && pass "T6 updated rules replace old block" || fail "T6 stale block"
 
@@ -109,7 +113,7 @@ fi
 
 # T8 duplicate blocks -> refuse, file untouched
 H="$SANDBOX/t8"; mkdir -p "$H"; run "$H"
-cat "$REPO/routing-rules.md" >> "$H/.claude/CLAUDE.md"
+awk '/^<!-- model-harness:start -->$/{f=1} f; /^<!-- model-harness:end -->$/{f=0}' "$H/.claude/CLAUDE.md" > "$SANDBOX/t8.blk"; cat "$SANDBOX/t8.blk" >> "$H/.claude/CLAUDE.md"
 cp "$H/.claude/CLAUDE.md" "$SANDBOX/t8.orig"
 if run "$H"; then fail "T8 should refuse on 2 blocks"; else
   cmp -s "$SANDBOX/t8.orig" "$H/.claude/CLAUDE.md" && pass "T8 duplicate blocks: refused, untouched" || fail "T8 modified"
@@ -147,7 +151,7 @@ grep -q 'docs: the block' "$H/.claude/CLAUDE.md" \
   && pass "T12 prose mention ignored; real block appended" || fail "T12 substring false-positive"
 
 # T13 missing agents/ -> clear upfront error
-W2="$SANDBOX/repo2"; mkdir -p "$W2"; cp "$REPO/install.sh" "$REPO/routing-rules.md" "$W2/"
+W2="$SANDBOX/repo2"; mkdir -p "$W2"; cp "$REPO/install.sh" "$W2/"; cp -R "$REPO/core" "$W2/"
 H="$SANDBOX/t13"; mkdir -p "$H"
 if HOME="$H" bash "$W2/install.sh" >/dev/null 2>"$SANDBOX/t13.err"; then fail "T13 should error"; else
   grep -q 'agents not found' "$SANDBOX/t13.err" && pass "T13 missing agents/: clear error" || fail "T13 wrong error: $(cat "$SANDBOX/t13.err")"
@@ -155,12 +159,12 @@ fi
 
 # T14 unreadable rules file -> upfront error, CLAUDE.md untouched
 if chmod_000_enforced; then
-  W3="$SANDBOX/repo3"; cp -R "$REPO" "$W3"; rm -rf "$W3/.git" "$W3/.claude"; chmod 000 "$W3/routing-rules.md"
+  W3="$SANDBOX/repo3"; cp -R "$REPO" "$W3"; rm -rf "$W3/.git" "$W3/.claude"; chmod 000 "$W3/core/CORE.md"
   H="$SANDBOX/t14"; mkdir -p "$H"
   if HOME="$H" bash "$W3/install.sh" >/dev/null 2>"$SANDBOX/t14.err"; then fail "T14 should error"; else
     grep -q 'cannot read' "$SANDBOX/t14.err" && pass "T14 unreadable rules: upfront error" || fail "T14 wrong error"
   fi
-  chmod 644 "$W3/routing-rules.md"
+  chmod 644 "$W3/core/CORE.md"
 else
   skip "T14 (chmod 000 unreadable-file enforcement unsupported on this platform)"
 fi
@@ -311,10 +315,10 @@ fi
 # T28 Audit Standard propagates into the installed CLAUDE.md and architect.md
 H="$SANDBOX/t28"; mkdir -p "$H"
 HOME="$H" bash "$REPO/install.sh" --top-model opus >/dev/null 2>&1
-if awk '/^<!-- model-harness:start -->$/{f=1;next} /^<!-- model-harness:end -->$/{f=0} f' \
-     "$H/.claude/CLAUDE.md" | grep -q 'syntax + code + unknowns' \
+if sed -n 's/^description: //p' "$H/.claude/skills/audit/SKILL.md" | grep -q 'syntax + code + unknowns' \
+   && awk '/^<!-- model-harness:start -->$/{f=1;next} /^<!-- model-harness:end -->$/{f=0} f' "$H/.claude/CLAUDE.md" | grep -q '`audit`' \
    && [ "$(grep -c -e 'Required output shape' -e 'Pre-live gate' -e 'Claims verified' -e 'Unknowns and how to close them' "$H/.claude/skills/audit/STANDARD.md")" -ge 4 ]; then
-  pass "T28a audit trigger in the CLAUDE.md block; full standard (4 integrity markers) in skills/audit/STANDARD.md"
+  pass "T28a audit trigger in the always-loaded audit description, skill listed in the CLAUDE.md block; full standard (4 integrity markers) in skills/audit/STANDARD.md"
 else
   fail "T28a audit trigger or installed STANDARD.md missing/incomplete"
 fi
