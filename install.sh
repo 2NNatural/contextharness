@@ -84,6 +84,7 @@ TOP_FABLE_ID="${TOP_FABLE_PIN%%\[*}"
 
 H_HOME="${CLAUDE_DIR}/harness"
 BACKUP_ROOT="${H_HOME}/backups"
+NL_CLAUDE="${H_HOME}/nl-added.claude"; NL_CODEX="${H_HOME}/nl-added.codex"
 VERSION="$(cat "${REPO_DIR}/VERSION" 2>/dev/null || echo unknown)"
 WORKFLOW_HOOKS="journal stop-gate session-state"
 ALL_HOOKS="context-meter destructive-guard ${WORKFLOW_HOOKS}"
@@ -315,8 +316,8 @@ remove_hook() {
 }
 
 # Insert-or-replace the marked block in a file, preserving everything outside it.
-install_block() {
-  local target="$1" rules="$2" what="$3" starts ends start_line end_line tmp
+install_block() {   # install_block <target> <block file> <label> <flag: "we added the final newline">
+  local target="$1" rules="$2" what="$3" nlflag="$4" starts ends start_line end_line tmp
   mkdir -p "$(dirname "${target}")"
   touch "${target}"
   # Whole-line, fixed-string marker counts (grep -c exits 1 on zero matches; tolerate it).
@@ -324,8 +325,12 @@ install_block() {
   ends=$(grep -cxF "${END_MARKER}" "${target}" || true)
   if [ "${starts}" -eq 0 ] && [ "${ends}" -eq 0 ]; then
     # No separator line: --uninstall takes out exactly the block and the file is as before. A last
-    # line without a newline gets one (the marker must start its own line).
-    if [ -s "${target}" ] && [ -n "$(tail -c 1 "${target}")" ]; then printf '\n' >> "${target}"; fi
+    # line without a newline gets one (the marker must start its own line); the flag file records
+    # that, so strip_block can take that newline out again (byte-exact round trip).
+    rm -f "${nlflag:?}"
+    if [ -s "${target}" ] && [ -n "$(tail -c 1 "${target}")" ]; then
+      printf '\n' >> "${target}"; mkdir -p "$(dirname "${nlflag}")"; : > "${nlflag}"
+    fi
     cat "${rules}" >> "${target}"
     echo "appended ${what} block to ${target}"
   elif [ "${starts}" -eq 1 ] && [ "${ends}" -eq 1 ]; then
@@ -350,14 +355,20 @@ install_block() {
     exit 1
   fi
 }
-strip_block() {
-  local target="$1" tmp s e
+strip_block() {   # strip_block <target> [flag written by install_block]
+  local target="$1" nlflag="${2:-}" tmp s e n
   [ -f "${target}" ] || return 0
   [ "$(grep -cxF "${START_MARKER}" "${target}" || true)" -eq 1 ] && [ "$(grep -cxF "${END_MARKER}" "${target}" || true)" -eq 1 ] || return 0
   s=$(grep -nxF "${START_MARKER}" "${target}" | cut -d: -f1); e=$(grep -nxF "${END_MARKER}" "${target}" | cut -d: -f1)
   [ "${s}" -lt "${e}" ] || return 0
   tmp="$(mktemp)"
   { head -n "$((s - 1))" "${target}"; tail -n "+$((e + 1))" "${target}"; } > "${tmp}"
+  # The block was last and install_block added the newline before it: drop that newline again.
+  if [ -n "${nlflag}" ] && [ -e "${nlflag}" ] && [ -z "$(tail -n "+$((e + 1))" "${target}")" ] \
+     && [ -s "${tmp}" ] && [ -z "$(tail -c 1 "${tmp}")" ]; then
+    n=$(wc -c < "${tmp}" | tr -d ' '); head -c "$((n - 1))" "${tmp}" > "${tmp}.nl" && cat "${tmp}.nl" > "${tmp}"; rm -f "${tmp:?}.nl"
+  fi
+  [ -z "${nlflag}" ] || rm -f "${nlflag:?}"
   cat "${tmp}" > "${target}"; rm -f "${tmp:?}"
   echo "removed harness block from ${target}"
 }
@@ -386,14 +397,20 @@ managed_paths() {
   for d in "${SKILLS_SRC}"/*/; do [ -d "$d" ] && echo "skills/$(basename "$d")"; done
   for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
-  echo "harness/VERSION"; echo "harness/codex-tiers"
+  echo "harness/VERSION"; echo "harness/codex-tiers"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
   echo "CLAUDE.md"; echo "settings.json"
 }
 snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
   local ts dir list p old
-  ts="$(date +%Y%m%d%H%M%S)"; dir="${BACKUP_ROOT}/${ts}"
+  ts="$(date +%Y%m%d%H%M%S)"
   [ -d "${CLAUDE_DIR}" ] || mkdir -p "${CLAUDE_DIR}"
-  mkdir -p "${dir}"; list="$(mktemp)"
+  mkdir -p "${BACKUP_ROOT}"
+  # One new, empty directory per operation: <timestamp>-NN, claimed with a plain mkdir (fails if it
+  # exists), so two runs in the same second never share one and no file of an earlier run (e.g. its
+  # Codex copy) leaks into this backup. "-NN" sorts after an older bare <timestamp> and in run order.
+  dir=""; for n in $(seq -w 0 99); do mkdir "${BACKUP_ROOT}/${ts}-${n}" 2>/dev/null && { dir="${BACKUP_ROOT}/${ts}-${n}"; break; }; done
+  [ -n "${dir}" ] || { echo "error: cannot create a backup directory under ${BACKUP_ROOT}" >&2; exit 1; }
+  list="$(mktemp)"
   while IFS= read -r p; do [ -e "${CLAUDE_DIR}/${p}" ] && echo "${p}"; done < <(managed_paths) > "${list}"
   if [ -s "${list}" ]; then tar -C "${CLAUDE_DIR}" -cf "${dir}/files.tar" -T "${list}" 2>/dev/null || true; fi
   cp "${list}" "${dir}/manifest"; rm -f "${list:?}"
@@ -412,11 +429,12 @@ remove_managed() {
   local p name
   for name in ${ALL_HOOKS}; do unregister_hook "${name}" || true; done
   for name in ${LEGACY_HOOKS}; do unregister_hook "${name}" "${HOOKS_DIR}/${name}.sh" || true; done
+  # Strip first: it reads (and clears) the "added a final newline" flag, which is a managed path.
+  strip_block "${CLAUDE_MD}" "${NL_CLAUDE}"
   while IFS= read -r p; do
     case "${p}" in CLAUDE.md|settings.json|'') continue ;; esac
     rm -rf "${CLAUDE_DIR:?}/${p:?}"
   done < <(managed_paths)
-  strip_block "${CLAUDE_MD}"
 }
 
 # ============================ uninstall / rollback ============================
@@ -436,7 +454,7 @@ if [ "${UNINSTALL}" -eq 1 ] || [ "${ROLLBACK}" -eq 1 ]; then
     if [ -f "${latest}codex-AGENTS.md" ]; then
       mkdir -p "$(dirname "${CODEX_MD}")"; cat "${latest}codex-AGENTS.md" > "${CODEX_MD}"; echo "restored ${CODEX_MD}"
     elif [ -e "${latest}codex-absent" ] && [ -f "${CODEX_MD}" ]; then
-      strip_block "${CODEX_MD}"
+      strip_block "${CODEX_MD}" "${NL_CODEX}"
       if [ ! -s "${CODEX_MD}" ]; then rm -f "${CODEX_MD:?}"; echo "removed ${CODEX_MD} (it did not exist before)"; fi
     fi
     was="$(cat "${latest}from-version" 2>/dev/null)"; [ -n "${was}" ] || was="none (v1 or not installed)"
@@ -446,8 +464,8 @@ if [ "${UNINSTALL}" -eq 1 ] || [ "${ROLLBACK}" -eq 1 ]; then
     exit 0
   fi
   CODEX_MANAGED=1; snapshot
+  strip_block "${CODEX_MD}" "${NL_CODEX}"
   remove_managed
-  strip_block "${CODEX_MD}"
   echo "uninstalled. Your own CLAUDE.md content, settings, Codex toggle, trust list and lesson ledger were left in place."
   echo "A backup of what was removed is under ${BACKUP_ROOT} (./install.sh --rollback restores it)."
   exit 0
@@ -596,11 +614,11 @@ if [ "${TOP_MODEL}" = "opus" ]; then
 fi
 
 # 2. Core rules block in CLAUDE.md (everything outside the markers is preserved).
-install_block "${CLAUDE_MD}" "${CLAUDE_BLOCK}" "core rules"
+install_block "${CLAUDE_MD}" "${CLAUDE_BLOCK}" "core rules" "${NL_CLAUDE}"
 
 # 3. Optional: portable core for Codex CLI sessions.
 if [ "${WITH_CODEX_AGENTS}" -eq 1 ]; then
-  install_block "${CODEX_MD}" "${CODEX_BLOCK}" "portable core"
+  install_block "${CODEX_MD}" "${CODEX_BLOCK}" "portable core" "${NL_CODEX}"
 fi
 
 ORCH_MODEL="${TOP_FABLE_PIN}"; [ "${TOP_MODEL}" = "opus" ] && ORCH_MODEL="opus"

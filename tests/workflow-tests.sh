@@ -1169,4 +1169,32 @@ for a in huge 'out-of-order' 'failing dependency' 'concurrent use' 'totals recon
 need "$SK/verify/SKILL.md" 'screenshots at desktop and mobile widths'; need "$SK/verify/SKILL.md" 'exact integer rounding'; need "$SK/verify/SKILL.md" 'simulate before anything live'
 need "$SK/verify/SKILL.md" 'the operator decides, never you'
 [ -z "$bad" ] && pass "T54 policy contract: checker-not-author, UNVERIFIED, trusted verify.sh only, full ask-first list, untrusted text, Codex needs request AND toggle, learn trigger, Careful skills, audit four lists, verifier attacks present in the installed blocks, agents and skills" || fail "T54 missing:$bad"
+# ---------------------------------------------------------------- T55 one backup per operation; no-final-newline round trip
+# a) Every run in the same second (a date shim pins the timestamp): a Codex install then a plain install get
+#    separate backups, so rolling back the plain install leaves AGENTS.md alone and the next rollback restores it.
+RD="$(command -v date)"; DSH="$SANDBOX/dateshim"; mkdir -p "$DSH"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = +%%Y%%m%%d%%H%%M%%S ]; then echo 20300101000000; else exec "%s" "$@"; fi\n' "$RD" > "$DSH/date"; chmod +x "$DSH/date"
+bad=""
+H="$SANDBOX/t55a"; mkdir -p "$H/.codex"; printf 'orig\n' > "$H/.codex/AGENTS.md"
+PATH="$DSH:$PATH" HOME="$H" bash "$REPO/install.sh" --with-codex-agents >/dev/null 2>&1
+PATH="$DSH:$PATH" HOME="$H" bash "$REPO/install.sh" >/dev/null 2>&1
+[ "$(ls -1d "$H/.claude/harness/backups"/*/ 2>/dev/null | wc -l | tr -d ' ')" = 2 ] || bad="$bad a(backups not distinct)"
+printf 'edited later\n' >> "$H/.codex/AGENTS.md"; cp "$H/.codex/AGENTS.md" "$SANDBOX/t55a.want"
+PATH="$DSH:$PATH" HOME="$H" bash "$REPO/install.sh" --rollback >/dev/null 2>&1
+cmp -s "$SANDBOX/t55a.want" "$H/.codex/AGENTS.md" || bad="$bad a(plain rollback rewrote AGENTS.md)"
+PATH="$DSH:$PATH" HOME="$H" bash "$REPO/install.sh" --rollback >/dev/null 2>&1
+[ "$(cat "$H/.codex/AGENTS.md")" = orig ] || bad="$bad a(codex rollback did not restore)"
+# b) An unmarked file without a final newline: install (twice) then uninstall, and install then rollback, are byte-exact.
+for tgt in claude codex; do
+  for undo in --uninstall --rollback; do
+    H="$SANDBOX/t55b$tgt$undo"; mkdir -p "$H/.claude" "$H/.codex"
+    if [ "$tgt" = claude ]; then TF="$H/.claude/CLAUDE.md"; fl=""; else TF="$H/.codex/AGENTS.md"; fl=--with-codex-agents; fi
+    printf 'line one\nno final newline' > "$TF"; cp "$TF" "$SANDBOX/t55b.o"
+    HOME="$H" bash "$REPO/install.sh" $fl >/dev/null 2>&1; [ "$undo" = --uninstall ] && HOME="$H" bash "$REPO/install.sh" $fl >/dev/null 2>&1
+    grep -q 'model-harness:start' "$TF" || bad="$bad b$tgt$undo(no block)"
+    HOME="$H" bash "$REPO/install.sh" $undo >/dev/null 2>&1
+    cmp -s "$SANDBOX/t55b.o" "$TF" || bad="$bad b$tgt$undo(bytes differ)"
+  done
+done
+[ -z "$bad" ] && pass "T55 each install/uninstall gets its own backup even in the same second (no Codex copy leaks between them); a file without a final newline survives install+uninstall and install+rollback byte-exact (cmp)" || fail "T55:$bad"
 cd "$REPO" || exit 1
