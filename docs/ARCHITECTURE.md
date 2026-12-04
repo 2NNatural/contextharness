@@ -24,8 +24,8 @@ Three findings from the audit and research drive everything here.
 `core/CLAUDE.md` and `core/CODEX.md` are short vendor addenda. `install.sh` writes each block
 (start marker + CORE + addendum + end marker) into the `<!-- model-harness:start/end -->`
 region of `~/.claude/CLAUDE.md` and, with `--with-codex-agents`, `~/.codex/AGENTS.md`; other
-blocks are untouched. Always-loaded size is about 1,100 tokens for Claude (was ~2,530) and
-~600 for Codex; T42a/T42a2 enforce byte budgets and T42g checks both blocks come from the same
+blocks are untouched. Always-loaded size is about 1,230 tokens for Claude (was ~2,530) and
+~650 for Codex; T42a/T42a2 enforce byte budgets and T42g checks both blocks come from the same
 core. `destructive-guard` skips its analysis child for commands with no quotes, `$`, backslash,
 glob or delete verb (same verdict, faster); `stop-gate` now handles CRLF output from Windows
 `jq` builds. `routing-rules.md` and `codex/AGENTS.block.md` are gone.

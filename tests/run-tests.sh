@@ -4,8 +4,12 @@
 set -u
 
 REPO="${HARNESS_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-SANDBOX=$(mktemp -d)
-trap 'rm -rf "$SANDBOX"' EXIT
+# Abort before any test if the sandbox cannot be created: an empty SANDBOX would point every
+# "$SANDBOX/..." path at the filesystem root.
+SANDBOX="$(mktemp -d 2>/dev/null)" || SANDBOX=""
+case "$SANDBOX" in /?*) ;; *) echo "FATAL: cannot create a sandbox directory (mktemp -d failed; is TMPDIR writable?); no test was run" >&2; exit 2 ;; esac
+[ -d "$SANDBOX" ] && [ -w "$SANDBOX" ] || { echo "FATAL: sandbox $SANDBOX is not a writable directory; no test was run" >&2; exit 2; }
+trap 'rm -rf "${SANDBOX:?}"' EXIT
 # Skip install.sh's live tier probe for the whole suite: it shells out to the
 # real `claude` CLI (up to 25s) on every run without --top-model, ~21 times.
 # The T16 and T20 tests explicitly unset it so they still exercise the real fallback path.

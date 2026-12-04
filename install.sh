@@ -91,6 +91,7 @@ ALL_HOOKS="context-meter destructive-guard ${WORKFLOW_HOOKS}"
 # (registrations in every matcher it was registered under, and the script file).
 LEGACY_HOOKS="ops-guard"
 CODEX_HOME_DIR="${CODEX_HOME:-${HOME}/.codex}"
+CODEX_MD="${CODEX_HOME_DIR}/AGENTS.md"
 
 usage() {
   cat <<USAGE
@@ -322,7 +323,9 @@ install_block() {
   starts=$(grep -cxF "${START_MARKER}" "${target}" || true)
   ends=$(grep -cxF "${END_MARKER}" "${target}" || true)
   if [ "${starts}" -eq 0 ] && [ "${ends}" -eq 0 ]; then
-    if [ -s "${target}" ]; then printf '\n' >> "${target}"; fi
+    # No separator line: --uninstall takes out exactly the block and the file is as before. A last
+    # line without a newline gets one (the marker must start its own line).
+    if [ -s "${target}" ] && [ -n "$(tail -c 1 "${target}")" ]; then printf '\n' >> "${target}"; fi
     cat "${rules}" >> "${target}"
     echo "appended ${what} block to ${target}"
   elif [ "${starts}" -eq 1 ] && [ "${ends}" -eq 1 ]; then
@@ -332,19 +335,11 @@ install_block() {
       echo "error: harness markers are out of order in ${target}; fix the file by hand and re-run" >&2
       exit 1
     fi
-    # Markers and filename go through the environment (awk -v would mangle
-    # backslashes) and are matched as whole lines only.
+    # head/tail copy the lines outside the block byte for byte (CR, a missing final
+    # newline and trailing blank lines included); only the block itself is replaced.
     tmp="$(mktemp)"
-    START="${START_MARKER}" END="${END_MARKER}" RULES="${rules}" awk '
-      $0 == ENVIRON["START"] {
-        skip = 1
-        while ((r = (getline line < ENVIRON["RULES"])) > 0) print line
-        if (r < 0) { print "error: cannot read rules file" > "/dev/stderr"; exit 1 }
-        close(ENVIRON["RULES"]); next
-      }
-      $0 == ENVIRON["END"] && skip { skip = 0; next }
-      !skip { print }
-    ' "${target}" > "${tmp}"
+    { head -n "$((start_line - 1))" "${target}"; cat "${rules}"; tail -n "+$((end_line + 1))" "${target}"; } > "${tmp}" \
+      || { rm -f "${tmp:?}"; echo "error: cannot rewrite ${target}" >&2; exit 1; }
     # Write through the existing inode (not mv): preserves permissions,
     # ownership, and symlinked files (dotfile-repo setups).
     cat "${tmp}" > "${target}"
@@ -356,16 +351,31 @@ install_block() {
   fi
 }
 strip_block() {
-  local target="$1" tmp
+  local target="$1" tmp s e
   [ -f "${target}" ] || return 0
   [ "$(grep -cxF "${START_MARKER}" "${target}" || true)" -eq 1 ] && [ "$(grep -cxF "${END_MARKER}" "${target}" || true)" -eq 1 ] || return 0
+  s=$(grep -nxF "${START_MARKER}" "${target}" | cut -d: -f1); e=$(grep -nxF "${END_MARKER}" "${target}" | cut -d: -f1)
+  [ "${s}" -lt "${e}" ] || return 0
   tmp="$(mktemp)"
-  START="${START_MARKER}" END="${END_MARKER}" awk '
-    $0 == ENVIRON["START"] { skip = 1; next }
-    $0 == ENVIRON["END"] && skip { skip = 0; next }
-    !skip { print }' "${target}" > "${tmp}"
+  { head -n "$((s - 1))" "${target}"; tail -n "+$((e + 1))" "${target}"; } > "${tmp}"
   cat "${tmp}" > "${target}"; rm -f "${tmp:?}"
   echo "removed harness block from ${target}"
+}
+# markers_ok <file>: absent, no markers, or exactly one start/end pair in order. Otherwise
+# prints why and fails. Run on every target BEFORE anything is written.
+markers_ok() {
+  local f="$1" s e sl el
+  [ -e "${f}" ] || return 0
+  [ -f "${f}" ] && [ -r "${f}" ] && [ -w "${f}" ] || { echo "error: ${f} is not a readable, writable file; refusing to install" >&2; return 1; }
+  s=$(grep -cxF "${START_MARKER}" "${f}" || true); e=$(grep -cxF "${END_MARKER}" "${f}" || true)
+  [ "${s}" -eq 0 ] && [ "${e}" -eq 0 ] && return 0
+  if [ "${s}" -eq 1 ] && [ "${e}" -eq 1 ]; then
+    sl=$(grep -nxF "${START_MARKER}" "${f}" | cut -d: -f1); el=$(grep -nxF "${END_MARKER}" "${f}" | cut -d: -f1)
+    [ "${sl}" -lt "${el}" ] && return 0
+    echo "error: harness markers are out of order in ${f}; fix the file by hand and re-run" >&2; return 1
+  fi
+  echo "error: expected exactly one harness block in ${f}, found ${s} start / ${e} end marker(s); refusing to edit — fix the file by hand and re-run" >&2
+  return 1
 }
 
 # Everything this installer owns, relative to CLAUDE_DIR. Operator data (trust
@@ -388,6 +398,10 @@ snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
   if [ -s "${list}" ]; then tar -C "${CLAUDE_DIR}" -cf "${dir}/files.tar" -T "${list}" 2>/dev/null || true; fi
   cp "${list}" "${dir}/manifest"; rm -f "${list:?}"
   cat "${H_HOME}/VERSION" > "${dir}/from-version" 2>/dev/null || true
+  # Codex rules file, only when this run may change it: its exact bytes, or a note that it did not exist.
+  if [ "${CODEX_MANAGED:-0}" -eq 1 ]; then
+    if [ -f "${CODEX_MD}" ]; then cp "${CODEX_MD}" "${dir}/codex-AGENTS.md"; else : > "${dir}/codex-absent"; fi
+  fi
   # Keep the newest five. awk, not `head -n -5`: BSD head (macOS) rejects negative counts.
   # shellcheck disable=SC2012
   ls -1d "${BACKUP_ROOT}"/*/ 2>/dev/null | sort | awk '{a[NR]=$0} END{for(i=1;i<=NR-5;i++) print a[i]}' | while IFS= read -r old; do
@@ -417,14 +431,23 @@ if [ "${UNINSTALL}" -eq 1 ] || [ "${ROLLBACK}" -eq 1 ]; then
     remove_managed
     # settings.json and CLAUDE.md come back exactly as they were, if they existed.
     if [ -f "${latest}files.tar" ]; then tar -C "${CLAUDE_DIR}" -xf "${latest}files.tar"; fi
+    # ~/.codex/AGENTS.md: back exactly as it was, or (it did not exist) our block taken out
+    # and the file removed if nothing else is left in it. Untouched if that run did not manage it.
+    if [ -f "${latest}codex-AGENTS.md" ]; then
+      mkdir -p "$(dirname "${CODEX_MD}")"; cat "${latest}codex-AGENTS.md" > "${CODEX_MD}"; echo "restored ${CODEX_MD}"
+    elif [ -e "${latest}codex-absent" ] && [ -f "${CODEX_MD}" ]; then
+      strip_block "${CODEX_MD}"
+      if [ ! -s "${CODEX_MD}" ]; then rm -f "${CODEX_MD:?}"; echo "removed ${CODEX_MD} (it did not exist before)"; fi
+    fi
     was="$(cat "${latest}from-version" 2>/dev/null)"; [ -n "${was}" ] || was="none (v1 or not installed)"
     case "${latest}" in "${BACKUP_ROOT}"/2*) rm -rf "${latest:?}" ;; esac
     echo "rolled back to the state before the last install (harness version then: ${was})."
     echo "Restart Claude Code for it to take effect."
     exit 0
   fi
-  snapshot
+  CODEX_MANAGED=1; snapshot
   remove_managed
+  strip_block "${CODEX_MD}"
   echo "uninstalled. Your own CLAUDE.md content, settings, Codex toggle, trust list and lesson ledger were left in place."
   echo "A backup of what was removed is under ${BACKUP_ROOT} (./install.sh --rollback restores it)."
   exit 0
@@ -475,14 +498,10 @@ for f in "${RULES_FILE}" "${CLAUDE_ADDENDUM}" "${CODEX_ADDENDUM}"; do
     || { echo "error: cannot read ${f}" >&2; exit 1; }
 done
 
-# Refuse to touch a malformed CLAUDE.md BEFORE changing anything else.
-if [ -f "${CLAUDE_MD}" ]; then
-  pre_s=$(grep -cxF "${START_MARKER}" "${CLAUDE_MD}" || true); pre_e=$(grep -cxF "${END_MARKER}" "${CLAUDE_MD}" || true)
-  if ! { [ "${pre_s}" -eq 0 ] && [ "${pre_e}" -eq 0 ]; } && ! { [ "${pre_s}" -eq 1 ] && [ "${pre_e}" -eq 1 ]; }; then
-    echo "error: expected exactly one harness block in ${CLAUDE_MD}, found ${pre_s} start / ${pre_e} end marker(s); refusing to edit — fix the file by hand and re-run" >&2
-    exit 1
-  fi
-fi
+# Refuse to touch a malformed CLAUDE.md or Codex AGENTS.md BEFORE changing anything else.
+markers_ok "${CLAUDE_MD}" || exit 1
+CODEX_MANAGED="${WITH_CODEX_AGENTS}"
+if [ "${CODEX_MANAGED}" -eq 1 ]; then markers_ok "${CODEX_MD}" || exit 1; fi
 
 # Build each vendor's block from the ONE shared core plus its addendum, wrapped in the
 # markers. Line endings are normalized (Windows checkouts may carry CRLF) so every code
@@ -581,7 +600,7 @@ install_block "${CLAUDE_MD}" "${CLAUDE_BLOCK}" "core rules"
 
 # 3. Optional: portable core for Codex CLI sessions.
 if [ "${WITH_CODEX_AGENTS}" -eq 1 ]; then
-  install_block "${CODEX_HOME_DIR}/AGENTS.md" "${CODEX_BLOCK}" "portable core"
+  install_block "${CODEX_MD}" "${CODEX_BLOCK}" "portable core"
 fi
 
 ORCH_MODEL="${TOP_FABLE_PIN}"; [ "${TOP_MODEL}" = "opus" ] && ORCH_MODEL="opus"

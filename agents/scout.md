@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Read-only search — find files, answer where/how, digest big files, logs, diffs, docs. Batch lookups.
+description: Use proactively for read-only search — find files, answer where/how, digest big files, logs, diffs, docs. Batch lookups.
 tools: Read, Grep, Glob, Bash
 model: haiku
 effort: low

@@ -66,7 +66,7 @@ A **model-routing harness for Claude Code**: one long-lived orchestrator thread 
 ## 3. Technical stack & tooling
 
 - **Bash** — `install.sh` (idempotent user-level installer) and `tests/run-tests.sh` (sandboxed regression suite, runs in throwaway `mktemp` HOMEs).
-- **Markdown** — agent definitions (`agents/*.md` with YAML frontmatter), `routing-rules.md`, and Claude Code skills (`skills/*/SKILL.md`).
+- **Markdown** — agent definitions (`agents/*.md` with YAML frontmatter), `core/CORE.md` + `core/CLAUDE.md` + `core/CODEX.md` (v3; `routing-rules.md` before v3), and Claude Code skills (`skills/*/SKILL.md`).
 - **Claude Code subagents** — `scout`, `executor`, `architect`, `oracle` (see role table below).
 - **Claude Code Skills** — `skills/routing-refresh/SKILL.md`.
 - **git / GitHub `gh`** — repo `2NNatural/contextharness`, default branch `main`.
@@ -87,7 +87,7 @@ Sources: [models overview](https://platform.claude.com/docs/en/about-claude/mode
 
 ---
 
-## 4. Harness architecture (canonical summary — full policy lives in `routing-rules.md`)
+## 4. Harness architecture (canonical summary — full policy lives in `core/CORE.md` plus the vendor addenda since v3; `routing-rules.md` before)
 
 Roles, the model each is pinned to, and its **default** effort:
 

@@ -1,6 +1,6 @@
 ---
 name: audit
-description: Full Audit Standard audit. Only when asked — "audit", "is this safe", "syntax + code + unknowns", /audit, pre-release.
+description: Full Audit Standard audit, only when the operator asks — "audit", "review this", "check this", "verify this", "is this safe", "syntax + code + unknowns", /audit, or a pre-release check.
 ---
 
 # audit — Audit Standard runner
@@ -35,5 +35,5 @@ No log source at all is NO-EVIDENCE-SOURCE (broken, not unknown).
 ## 5. Gate (hard)
 Required lists: Claims verified/assumed; Links with liveness evidence/never fired; Irreversible actions and their verified guards; Unknowns and how to close them. All present → return as-is. Any missing → never report clean; re-dispatch once: "Your verdict is missing these required lists: <names>. Return the complete audit including them." Still missing → prefix: "AUDIT INCOMPLETE — verdict is missing required list(s): <names>. Treat this as unverified, not as clean." Never write the lists yourself.
 
-## 6. Codex (toggle-gated, alongside, never instead)
-Only if `~/.claude/codex-routing.on` exists: write target + standard to a scratch file; `~/.claude/scripts/harness codex-review <class> <file>` with `security` (vulnerabilities), `judgment` (design/mechanism flaws: math, market/execution, algorithms, data models, efficiency) or `review` (risky change); tell Codex to apply STANDARD.md in full with its required lists. `security`/`judgment` print CONFIRM-NEEDED: ask, then `--yes`. Model IDs live only in `~/.claude/harness/codex-tiers`. CODEX-OFF/UNAVAILABLE/FAILED → one line, Claude verdict alone. Present both separately labelled; never merge; Codex never downgrades a Claude finding.
+## 6. Codex (alongside, never instead)
+Only if the operator asked for Codex AND `~/.claude/codex-routing.on` exists: write target + standard to a scratch file; `~/.claude/scripts/harness codex-review <class> <file>` with `security` (vulnerabilities), `judgment` (design/mechanism flaws: math, market/execution, algorithms, data models, efficiency) or `review` (risky change); tell Codex to apply STANDARD.md in full with its required lists. `security`/`judgment` print CONFIRM-NEEDED: ask, then `--yes`. Model IDs live only in `~/.claude/harness/codex-tiers`. CODEX-OFF/UNAVAILABLE/FAILED → one line, Claude verdict alone. Present both separately labelled; never merge; Codex never downgrades a Claude finding.

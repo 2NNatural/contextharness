@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Prove a change works with scoped checks; set up the project's verify recipe; stop-gate blocks.
+description: Prove a change works with scoped checks before reporting done, on "does it work?"/"test this", when a project has no reliable check yet, or when the stop-gate blocks.
 ---
 
 # verify — evidence, not assertion
@@ -22,9 +22,9 @@ From the changed files (journal or `git diff`): only tests covering them (`jest 
 |---|---|
 | Script / CLI | representative and bad input; show output |
 | API | real requests: success, not-found, invalid input; check state after |
-| UI | load it (Playwright if available), use the flow, desktop and mobile widths, console errors, empty/loading/error states |
+| UI | load it (Playwright if available), use the flow, screenshots at desktop and mobile widths, console errors, empty/loading/error states |
 | Data pipeline | rows in vs out, run twice (no duplicates), a malformed record, totals reconciled |
-| Money | property tests over many cases: conservation, no negatives, exact rounding, idempotency, reconciliation |
+| Money | property tests over many cases: conservation, no negatives, exact integer rounding, idempotency, reconciliation; simulate before anything live |
 | Concurrency / state | interleavings, duplicate events, every transition incl. illegal ones rejected |
 | Migration | replay on a copy; counts and a rollback |
 

@@ -1,6 +1,6 @@
 ---
 name: learn
-description: Turn a caught mistake, repeat failure or revert into prevention.
+description: Turn a mistake into prevention — operator-caught defect, repeat failure, failed or reverted change, postmortem, session reflection, "make sure this never happens again".
 ---
 
 # learn — remove the correction, don't repeat it
@@ -11,4 +11,4 @@ description: Turn a caught mistake, repeat failure or revert into prevention.
 4. **Prove it**: reintroduce the mistake (or replay the bad input), watch the mechanism catch it, restore.
 5. **Record**: one line in `.claude/harness/LESSONS.md` (class, prevention, where enforced; cap 30 lines — merge or delete to add; delete lessons now enforced by code). Universal lessons: re-record with scope `global`, then `~/.claude/scripts/harness lessons propose`; a class seen in 2+ projects is a harness-change candidate.
 
-**Not yours to change**: installed hooks, `verify.sh` trust, `~/.claude/CLAUDE.md`, the harness's global skills. Harness changes happen only in the harness repo, on a branch, with a test that fails before and passes after, shipped on operator approval. Tell the operator a candidate exists; do not apply it.
+**Not yours to change**: installed hooks, `verify.sh` trust, `~/.claude/CLAUDE.md`, the harness's global skills. Harness changes happen only in the harness repo, on a branch, with a test or benchmark case that fails before and passes after, shipped on operator approval. Tell the operator a candidate exists; do not apply it.

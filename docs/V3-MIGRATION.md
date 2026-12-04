@@ -1,6 +1,6 @@
 # Moving from v2 to v3 (lean)
 
-**What to do:** `git pull && ./install.sh --recommended` (add `--with-codex-agents` if you use Codex). Restart Claude Code (and Codex). Check with `~/.claude/scripts/harness doctor`. Undo with `./install.sh --rollback`.
+**What to do:** `git pull && ./install.sh --recommended` (add `--with-codex-agents` if you use Codex). Restart Claude Code (and Codex). Check with `~/.claude/scripts/harness doctor`. Undo with `./install.sh --rollback` (it also restores `~/.codex/AGENTS.md` when the install used `--with-codex-agents`).
 
 **What the installer changes**
 - The `model-harness` block in `~/.claude/CLAUDE.md` is replaced by the v3 block (same markers, so anything else in the file, including other marked blocks, is untouched).
