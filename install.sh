@@ -9,7 +9,11 @@ AGENTS_DIR="${CLAUDE_DIR}/agents"
 SKILLS_SRC="${REPO_DIR}/skills"
 SKILLS_DIR="${CLAUDE_DIR}/skills"
 CLAUDE_MD="${CLAUDE_DIR}/CLAUDE.md"
-RULES_FILE="${REPO_DIR}/routing-rules.md"
+# One shared core (both vendors) plus a short per-vendor addendum; build_block wraps them in markers.
+CORE_DIR="${REPO_DIR}/core"
+RULES_FILE="${CORE_DIR}/CORE.md"
+CLAUDE_ADDENDUM="${CORE_DIR}/CLAUDE.md"
+CODEX_ADDENDUM="${CORE_DIR}/CODEX.md"
 HOOKS_SRC="${REPO_DIR}/hooks"
 HOOKS_DIR="${CLAUDE_DIR}/hooks"
 SETTINGS_FILE="${CLAUDE_DIR}/settings.json"
@@ -97,7 +101,7 @@ ContextHarness ${VERSION} installer
   ./install.sh --with-workflow-hooks   journal, stop-gate, session-state
   ./install.sh --with-context-hook | --with-destructive-guard
   ./install.sh --remove-workflow-hooks | --remove-context-hook | --remove-destructive-guard
-  ./install.sh --with-codex-agents   also install the portable core into ${CODEX_HOME_DIR}/AGENTS.md
+  ./install.sh --with-codex-agents   also install the shared core (Codex addendum) into ${CODEX_HOME_DIR}/AGENTS.md
   ./install.sh --top-model fable|opus  override strongest-tier auto-detection
   ./install.sh --rollback            restore the state from before the last install
   ./install.sh --uninstall           remove everything this installer added (your own settings are kept)
@@ -466,8 +470,10 @@ fi
 # Sanity checks. Also catches invocation via a symlink, where BASH_SOURCE
 # resolves to the link's directory instead of the repo.
 [ -d "${REPO_DIR}/agents" ] || { echo "error: ${REPO_DIR}/agents not found — run install.sh from inside the repo (not via a symlink)" >&2; exit 1; }
-[ -f "${RULES_FILE}" ] && [ -r "${RULES_FILE}" ] && has_any_read_bit "${RULES_FILE}" \
-  || { echo "error: cannot read ${RULES_FILE}" >&2; exit 1; }
+for f in "${RULES_FILE}" "${CLAUDE_ADDENDUM}" "${CODEX_ADDENDUM}"; do
+  [ -f "${f}" ] && [ -r "${f}" ] && has_any_read_bit "${f}" \
+    || { echo "error: cannot read ${f}" >&2; exit 1; }
+done
 
 # Refuse to touch a malformed CLAUDE.md BEFORE changing anything else.
 if [ -f "${CLAUDE_MD}" ]; then
@@ -478,12 +484,16 @@ if [ -f "${CLAUDE_MD}" ]; then
   fi
 fi
 
-# Normalize the rules file's line endings (Windows checkouts may carry CRLF) so
-# every code path emits LF-only and re-runs stay byte-identical.
-NORMALIZED_RULES_FILE="$(mktemp)"
-trap 'rm -f "${NORMALIZED_RULES_FILE:?}"' EXIT
-tr -d '\r' < "${RULES_FILE}" > "${NORMALIZED_RULES_FILE}"
-RULES_FILE="${NORMALIZED_RULES_FILE}"
+# Build each vendor's block from the ONE shared core plus its addendum, wrapped in the
+# markers. Line endings are normalized (Windows checkouts may carry CRLF) so every code
+# path emits LF-only and re-runs stay byte-identical.
+build_block() {   # build_block <addendum> <out>
+  { printf '%s\n' "${START_MARKER}"; cat "${RULES_FILE}" "$1"; printf '%s\n' "${END_MARKER}"; } | tr -d '\r' > "$2"
+}
+CLAUDE_BLOCK="$(mktemp)"; CODEX_BLOCK="$(mktemp)"
+trap 'rm -f "${CLAUDE_BLOCK:?}" "${CODEX_BLOCK:?}"' EXIT
+build_block "${CLAUDE_ADDENDUM}" "${CLAUDE_BLOCK}"
+build_block "${CODEX_ADDENDUM}" "${CODEX_BLOCK}"
 
 # 0. Snapshot what is about to be replaced, so --rollback can undo this run.
 snapshot
@@ -556,7 +566,7 @@ if [ "${TOP_MODEL}" = "opus" ]; then
     case "${line}" in
       "model: "*) printf 'model: opus\n' ;;
       "description: "*)
-        printf 'description: Maximum-capability reasoner in a fresh isolated context. Reserve for the hardest isolated jobs — bulk analysis too large to hold in the main thread (whole-codebase audits, huge log/diff digests, cross-cutting multi-system reasoning) or problems the architect explicitly could not crack. Expensive; use only when scout/architect are insufficient.\n'
+        printf 'description: Last resort, expensive, read-only, fresh context — material too big for the main thread, or architect failed.\n'
         ;;
       *) printf '%s\n' "${line}" ;;
     esac
@@ -567,13 +577,11 @@ if [ "${TOP_MODEL}" = "opus" ]; then
 fi
 
 # 2. Core rules block in CLAUDE.md (everything outside the markers is preserved).
-install_block "${CLAUDE_MD}" "${RULES_FILE}" "routing rules"
+install_block "${CLAUDE_MD}" "${CLAUDE_BLOCK}" "core rules"
 
 # 3. Optional: portable core for Codex CLI sessions.
 if [ "${WITH_CODEX_AGENTS}" -eq 1 ]; then
-  CODEX_BLOCK="$(mktemp)"; tr -d '\r' < "${REPO_DIR}/codex/AGENTS.block.md" > "${CODEX_BLOCK}"
   install_block "${CODEX_HOME_DIR}/AGENTS.md" "${CODEX_BLOCK}" "portable core"
-  rm -f "${CODEX_BLOCK:?}"
 fi
 
 ORCH_MODEL="${TOP_FABLE_PIN}"; [ "${TOP_MODEL}" = "opus" ] && ORCH_MODEL="opus"

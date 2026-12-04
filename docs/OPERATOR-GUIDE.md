@@ -50,9 +50,11 @@ take to verify this?".
 ## What it will do without asking
 
 Read code, make changes, run tests, try a different approach when the first fails, pick
-how careful to be based on what is at stake (a small script change gets a quick check;
-anything involving money, logins, data deletion or live systems gets a plan, invariant
-tests and an independent review).
+how careful to be. Normal mode is the default: small changes are made directly and
+checked quickly. Careful mode applies when you ask for it ("be careful", "review", "audit")
+or when the work deletes or moves data or cannot be undone: the goal and design are agreed
+first, money or data logic gets invariant tests, and there is one independent review. Any
+non-trivial change is checked by a separate checker that did not write it.
 
 ## What it will always ask you first
 
@@ -74,7 +76,7 @@ moves that git could not undo.
 
 | You say | What happens |
 |---|---|
-| "Build / fix / change …" | It plans in proportion to the risk, builds, proves it works, reports. |
+| "Build / fix / change …" | It works in Normal or Careful mode depending on the risk, builds, proves it works, reports. |
 | "Does it actually work?" / "make sure this works" | It runs the real thing and shows what it saw. |
 | "Audit this" / "is this safe?" / "check this before we go live" | The full audit standard: how the pieces connect, what happens when things fail, what has never actually run. |
 | "Get a second opinion" | An independent reviewer that did not write the code (and a different AI vendor, if you have Codex switched on). |

@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0.0 — lean (2026-12-04)
+
+Smaller always-on rules, fewer and shorter agent spawns, one source of truth for both vendors.
+
+- **One shared core.** `core/CORE.md` holds every rule that applies to Claude Code and Codex. `install.sh` writes it, plus `core/CLAUDE.md` (Claude-only addendum: main thread vs agents, hooks, skills, Codex toggle), into the `model-harness` block of `~/.claude/CLAUDE.md`, and with `--with-codex-agents` plus `core/CODEX.md` into `~/.codex/AGENTS.md`. `routing-rules.md` and `codex/AGENTS.block.md` are gone; Codex now gets the same Normal/Careful rules as Claude (it had a divergent Light/Standard/High copy).
+- **Always-loaded text** (o200k tokens): Claude 2,533 → ~1,100 (core block + every agent and skill description); Codex 434 → ~600 (now the full shared core, not a 6-bullet summary). Tests T42a/T42a2 enforce the budgets; T42g checks both installed blocks are generated from the same core file and that no shipped file repeats a core rule.
+- **Cheaper routing by default.** The main thread makes small edits (1–2 known files), quick answers and short commands itself; `executor` is for larger or multi-file changes and noisy commands. Independent checking stays: a non-trivial change goes to a `verifier` that did not write it, with a short scoped prompt (changed files, what to prove, commands); a trivial one-liner may be self-checked by running it. Codex lists "independent check: not done" when it checked its own non-trivial change. The full routing table left the always-on block; agent descriptions carry routing.
+- **Trimmed agents and skills** (same steps and checks, less prose): agent bodies −30–60 %, skills audit/plan/review/verify/routing-refresh −35–60 %. `skills/audit/STANDARD.md` is unchanged (loaded verbatim). Agent replies are capped shorter (executor/verifier ~15 lines).
+- **destructive-guard fast allow.** A command up to 64 KB with no quote, backslash, caret, backtick, `$`, glob/brace character, `-EncodedCommand` or delete verb is allowed before the watchdog and analysis child start (the child's own test for that case, so verdicts are identical; `ls -la` 23 → 16 ms).
+- **stop-gate CRLF fix.** With a jq that has no `-b` option and writes CR LF (older Windows builds), numeric jq results carried a CR, `[ … -gt 0 ]` failed and the gate let unverified code through. Results are now stripped of the CR. T37sgm's shim now rejects `-b` like those builds; the old shim only reproduced the case where the real jq lacked `-b`.
+- Tests: T6/T8/T13/T14 use `core/`; T28a looks for the "syntax + code + unknowns" trigger in the always-loaded audit description; T49 migrates a v2 install (old blocks in CLAUDE.md and AGENTS.md, retired ops-guard registered) to v3.
+- See `docs/V3-MIGRATION.md`.
+
 ## Unreleased — lean harness
 
 - Two modes only: Normal (executor + separate scoped verifier) and Careful (only when asked or for irreversible/data work). `routing-rules.md`, plan/review/audit/verify skills and the verifier are aligned; verification is scoped to changed files. `tests/run-tests.sh --only <regex>` runs a scoped subset.

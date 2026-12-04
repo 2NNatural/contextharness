@@ -310,12 +310,14 @@ printf '%s' "$r" | grep -q 'Changed: app\.py' && [ -z "$OUT" ] && pass "T37sgk s
 new_env; echo 'print(4)' > "$PROJ/app.py"; j_edit_a "$PROJ/app.py" a3executor
 hook journal "$(payload PostToolUse "$(jq -cn '{tool_name:"Bash",tool_input:{command:"bash tests/run-tests.sh",run_in_background:true}}')")"; stop "Done." f5
 [ -z "$OUT" ] && pass "T37sgl a background run after the edit counts as running something" || fail "T37sgl: $OUT"
-# F6: CRLF from jq (Windows): a shim jq that ends every output line in CR LF.
+# F6: CRLF from jq (Windows): a shim jq that ends every output line in CR LF. Such builds have no
+# -b (binary) option, so the shim rejects it like they do; a shim that accepted -b and still wrote CR
+# (as before v3) passed only where the real jq lacks -b (jq 1.6) and failed with jq 1.7 on Linux.
 RJQ="$(command -v jq)"; CRSHIM="$SANDBOX/crjq"; mkdir -p "$CRSHIM"
 cat > "$CRSHIM/jq" <<EOF
 #!/usr/bin/env bash
-a=(); for x in "\$@"; do [ "\$x" = -b ] || a+=("\$x"); done
-"$RJQ" "\${a[@]}" | sed 's/\$/\r/'
+for x in "\$@"; do [ "\$x" = -b ] && { echo "jq: Unknown option: -b" >&2; exit 2; }; done
+"$RJQ" "\$@" | sed 's/\$/\r/'
 exit \${PIPESTATUS[0]}
 EOF
 chmod +x "$CRSHIM/jq"
@@ -929,19 +931,33 @@ chk 0 dg 'export X=rm'; chk 2 dgp 'echo rm; cmd /c $x'; chk 2 dgp 'gci | % Delet
 rm -rf "${GP:?}"
 
 # ---------------------------------------------------------------- T42 anti-bloat and consistency
-sz="$(wc -c < "$REPO/routing-rules.md")"
-[ "$sz" -le 8000 ] && pass "T42a always-loaded core block is within its 8000-byte budget ($sz bytes)" || fail "T42a core block over budget: $sz bytes"
+# Always-loaded text per vendor, measured on what install.sh really writes (one install, both vendors).
+# Budgets are bytes (no tokenizer needed here): ~1,100 tokens (Claude: block + every agent and skill
+# description) and ~600 tokens (Codex block) at this repo's measured ~4.4 bytes/token (o200k) for English markdown.
+H="$SANDBOX/t42"; mkdir -p "$H"; HOME="$H" bash "$REPO/install.sh" --with-codex-agents >/dev/null 2>&1
+blk() { awk '/^<!-- model-harness:start -->$/{f=1} f; /^<!-- model-harness:end -->$/{f=0}' "$1"; }
+cb="$(blk "$H/.claude/CLAUDE.md" | wc -c)"; xb="$(blk "$H/.codex/AGENTS.md" | wc -c)"
+db="$(cat "$REPO"/agents/*.md "$REPO"/skills/*/SKILL.md | sed -n 's/^description: //p' | wc -c)"
+[ "$cb" -gt 0 ] && [ $((cb + db)) -le 4900 ] && pass "T42a Claude always-loaded text within its 4900-byte (~1,100-token) budget ($cb block + $db descriptions)" || fail "T42a Claude always-loaded over budget: $cb block + $db descriptions"
+[ "$xb" -gt 0 ] && [ "$xb" -le 2700 ] && pass "T42a2 Codex always-loaded block within its 2700-byte (~600-token) budget ($xb bytes)" || fail "T42a2 Codex block over budget: $xb bytes"
+# One source of truth: both installed blocks are exactly marker + core/CORE.md + that vendor's addendum + marker,
+# and no other shipped file repeats a line of the core.
+exp() { { echo '<!-- model-harness:start -->'; cat "$REPO/core/CORE.md" "$REPO/core/$1"; echo '<!-- model-harness:end -->'; } | tr -d '\r'; }
+dup=""; while IFS= read -r l; do [ "${#l}" -ge 60 ] || continue
+  hit="$(cd "$REPO" && grep -rlF -- "$l" agents skills hooks scripts install.sh 2>/dev/null)"; [ -z "$hit" ] || dup="$dup [$hit]"; done < "$REPO/core/CORE.md"
+[ "$(blk "$H/.claude/CLAUDE.md")" = "$(exp CLAUDE.md)" ] && [ "$(blk "$H/.codex/AGENTS.md")" = "$(exp CODEX.md)" ] && [ -z "$dup" ] \
+  && pass "T42g Claude and Codex blocks are generated from the same core/CORE.md (plus their addenda); no shipped file duplicates a core rule" || fail "T42g blocks diverge from core/CORE.md or rules duplicated:$dup"
 bad=""
 for d in "$REPO"/skills/*/; do n="$(basename "$d")"; f="$d/SKILL.md"
   [ "$(sed -n '1p' "$f")" = "---" ] && [ "$(sed -n 's/^name: //p' "$f" | head -1)" = "$n" ] || bad="$bad $n(frontmatter)"
   dl="$(sed -n 's/^description: //p' "$f" | head -1 | wc -c)"; { [ "$dl" -gt 40 ] && [ "$dl" -le 1536 ]; } || bad="$bad $n(description $dl chars)"
   [ "$(wc -l < "$f")" -le 500 ] || bad="$bad $n(too long)"
-  grep -q "\`$n\`" "$REPO/routing-rules.md" || bad="$bad $n(not listed in core)"
+  grep -q "\`$n\`" "$REPO/core/CLAUDE.md" || bad="$bad $n(not listed in core)"
 done
 [ -z "$bad" ] && pass "T42b every skill has valid frontmatter, a bounded description, and is listed in the core block" || fail "T42b skill problems:$bad"
-bad=""; for a in scout executor verifier architect oracle; do grep -q "\`$a\`" "$REPO/routing-rules.md" && [ -f "$REPO/agents/$a.md" ] || bad="$bad $a"; done
+bad=""; for a in scout executor verifier architect oracle; do grep -q "\`$a\`" "$REPO/core/CLAUDE.md" && [ -f "$REPO/agents/$a.md" ] || bad="$bad $a"; done
 [ -z "$bad" ] && pass "T42c every agent in the routing table exists" || fail "T42c missing agents:$bad"
-! grep -rn 'gpt-[0-9]' "$REPO/routing-rules.md" "$REPO/skills" "$REPO/agents" >/dev/null 2>&1 \
+! grep -rn 'gpt-[0-9]' "$REPO/core" "$REPO/skills" "$REPO/agents" >/dev/null 2>&1 \
   && pass "T42d Codex model IDs live only in config/codex-tiers (no drift between policy and skills)" || fail "T42d Codex model IDs duplicated outside config/codex-tiers"
 pin="$(sed -n 's/^model: //p' "$REPO/agents/oracle.md")"; base="${pin%%\[*}"
 ! grep -n 'claude-fable-[0-9]' "$REPO/install.sh" >/dev/null 2>&1 && pass "T42e installer hardcodes no top-model ID (derived from agents/oracle.md: $base)" || fail "T42e stale hardcoded model ID in install.sh"
@@ -1018,4 +1034,34 @@ mkdir -p "$SANDBOX/zc48" && ( cd "$SANDBOX/zc48" && git init -q && echo a > a &&
   && pass "T48f works in a repo with zero commits" || fail "T48f zero-commit repo"
 # T48g: a tracked file that now matches an ignore rule stays in the snapshot (temp index seeded from HEAD)
 mkdir -p "$SANDBOX/ti48" && ( cd "$SANDBOX/ti48" && git init -q && git config user.email t@t && git config user.name t && echo old > x.log && git add x.log && git commit -qm c   && echo '*.log' > .gitignore && echo new > x.log && echo n > fresh.txt && T48="$(bash "$CLI" review-snapshot)"   && git show "$T48:x.log" | grep -q new && git diff HEAD "$T48" | grep -q '^+new' && git diff HEAD "$T48" | grep -q 'fresh.txt' && [ -z "$(git diff --cached --name-only)" ] )   && pass "T48g tracked-but-now-ignored file is in the snapshot with its change; full-review diff HEAD..id includes untracked files" || fail "T48g tracked-but-ignored file missing from snapshot"
+# ---------------------------------------------------------------- T49 v2 -> v3 migration
+# A v2 install: the old core block in CLAUDE.md and the old divergent portable core in AGENTS.md (taken
+# from git history when available, else a stand-in), another tool's marked block and the operator's own
+# text around them, and the retired ops-guard still registered. One v3 install replaces both harness
+# blocks with the shared-core versions, leaves everything else byte-identical, removes ops-guard and is
+# idempotent.
+H="$SANDBOX/t49"; mkdir -p "$H/.claude" "$H/.codex"
+v2c="$(git -C "$REPO" show 137a84f:routing-rules.md 2>/dev/null)" || v2c=""
+[ -n "$v2c" ] || v2c="$(printf '<!-- model-harness:start -->\n# ContextHarness\nv2 rules (Light / Standard / High)\n<!-- model-harness:end -->')"
+v2x="$(git -C "$REPO" show 137a84f:codex/AGENTS.block.md 2>/dev/null)" || v2x=""
+[ -n "$v2x" ] || v2x="$(printf '<!-- model-harness:start -->\n# ContextHarness (portable core)\n- **Rigor by risk.**\n<!-- model-harness:end -->')"
+other="$(printf '<!-- pve-demo-rules:start -->\n# project rules\nkeep me exactly\n<!-- pve-demo-rules:end -->')"
+printf '# mine\n%s\n\n%s\ntail notes\n' "$v2c" "$other" > "$H/.claude/CLAUDE.md"
+printf '%s\n%s\n' "$other" "$v2x" > "$H/.codex/AGENTS.md"
+HOME="$H" bash "$REPO/install.sh" --recommended >/dev/null 2>&1; ST="$H/.claude/settings.json"
+OGP="$H/.claude/hooks/ops-guard.sh"; printf '#!/usr/bin/env bash\nexit 0\n' > "$OGP"; chmod +x "$OGP"
+jq --arg c "$OGP" '.hooks.PreToolUse += [{matcher:"Bash|Read",hooks:[{type:"command",command:$c}]}]' "$ST" > "$ST.t" && mv "$ST.t" "$ST"
+printf '# mine\n%s\n\n%s\ntail notes\n' "$v2c" "$other" > "$H/.claude/CLAUDE.md"   # back to the v2 block
+HOME="$H" bash "$REPO/install.sh" --recommended --with-codex-agents >/dev/null 2>&1; rc=$?
+cp "$H/.claude/CLAUDE.md" "$SANDBOX/t49.c"; cp "$H/.codex/AGENTS.md" "$SANDBOX/t49.x"; cp "$ST" "$SANDBOX/t49.s"
+HOME="$H" bash "$REPO/install.sh" --recommended --with-codex-agents >/dev/null 2>&1
+want() { { echo '<!-- model-harness:start -->'; cat "$REPO/core/CORE.md" "$REPO/core/$1"; echo '<!-- model-harness:end -->'; } | tr -d '\r'; }
+hblk() { awk '/^<!-- model-harness:start -->$/{f=1} f; /^<!-- model-harness:end -->$/{f=0}' "$1"; }
+rest() { awk '/^<!-- model-harness:start -->$/{f=1;next} /^<!-- model-harness:end -->$/{f=0;next} !f' "$1"; }
+[ "$rc" = 0 ] && [ "$(hblk "$H/.claude/CLAUDE.md")" = "$(want CLAUDE.md)" ] && [ "$(hblk "$H/.codex/AGENTS.md")" = "$(want CODEX.md)" ] \
+  && [ "$(rest "$H/.claude/CLAUDE.md")" = "$(printf '# mine\n\n%s\ntail notes' "$other")" ] && [ "$(rest "$H/.codex/AGENTS.md")" = "$other" ] \
+  && ! grep -q 'Light\|Rigor by risk' "$H/.claude/CLAUDE.md" "$H/.codex/AGENTS.md" && ! grep -q 'ops-guard' "$ST" && [ ! -e "$OGP" ] \
+  && cmp -s "$SANDBOX/t49.c" "$H/.claude/CLAUDE.md" && cmp -s "$SANDBOX/t49.x" "$H/.codex/AGENTS.md" && cmp -s "$SANDBOX/t49.s" "$ST" \
+  && pass "T49 v2 -> v3: both harness blocks replaced by the shared-core versions, other blocks and text untouched, ops-guard removed, idempotent" \
+  || fail "T49 v2 -> v3 migration wrong (rc=$rc)"
 cd "$REPO" || exit 1

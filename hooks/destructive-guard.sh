@@ -112,6 +112,24 @@ if [ "${HARNESS_GUARD_SCOPE:-all}" = "subagent" ] && [ -z "$agent" ]; then exit 
 # "EOF\r" still ends the body. Read the command the way bash will: as LF lines.
 CR_RE=$'\r'; [[ $cmd =~ $CR_RE ]] && cmd="${cmd//$'\r\n'/$'\n'}"
 
+# ------------------------------------------------------------------ fast allow (v3)
+# The common case answered before the watchdog, the background child and the parse of the
+# ~2,700-line analysis below: a command of at most 64 KB with nothing normalisation can change
+# (no quote, backslash, caret, backtick or $), no glob/brace character, no -EncodedCommand and no
+# delete verb. This is exactly the child's own "exit 0" test for that case (there NORM = cmd,
+# ARMED = 0, and $' cannot occur without a $), so the verdict is identical, only cheaper. The
+# test-only hang (HARNESS_GUARD_TESTING) still goes through the child.
+if [ "${#cmd}" -le 65536 ] && [ -z "${HARNESS_GUARD_TEST_HANG:-}" ]; then
+  FA_RE="[\"'\\\\^\`\$*?[{]"
+  if ! [[ $cmd =~ $FA_RE ]] && ! verb_present "$cmd"; then
+    FA_ENC='(^|[^[:alnum:]_-])(powershell|pwsh)(\.exe)?[[:space:]]([^;&|]*[[:space:]])?[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)([[:space:]:]|$)'
+    FA_PSDYN='&[[:space:]]*\('
+    shopt -s nocasematch; FA_HIT=0; [[ $cmd =~ $FA_ENC ]] && FA_HIT=1; shopt -u nocasematch
+    if [ "$FA_HIT" = 0 ] && { [ "$tool" != PowerShell ] || ! [[ $cmd =~ $FA_PSDYN ]]; }; then exit 0; fi
+  fi
+  verb=""
+fi
+
 # ------------------------------------------------------------------ time limit (DG-TIMEOUT)
 # Everything below (the analysis) runs in a background child, in its own process group; this
 # parent `wait`s on it (bash `wait` is interrupted by a trapped signal). A watchdog sends ALRM
