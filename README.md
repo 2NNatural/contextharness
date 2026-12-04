@@ -108,6 +108,7 @@ being trusted, is not run automatically, and only the operator can re-trust it.
 ~/.claude/scripts/harness stats --days 30 # real token use per model
 ~/.claude/scripts/harness lessons list    # recurring mistake classes
 ~/.claude/scripts/harness undo            # checkpoints taken at session start
+~/.claude/scripts/harness review-snapshot # id of the working tree (incl. untracked) before a code review round; `diff <id>` = delta
 ~/.claude/scripts/harness off             # kill switch (harness on to restore)
 ```
 

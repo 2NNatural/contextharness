@@ -16,6 +16,8 @@ Rules:
 5. Do not commit unless the spec explicitly says to.
 6. Never weaken or delete an existing test, or edit `.claude/harness/verify.sh`, to make a failure go away — report the failure instead.
 7. Never delete, move, or overwrite files outside the paths named in the task. Scripts and scratch output go only to the scratchpad directory. If a task says read-only, make no writes anywhere except the scratchpad.
+8. **Context discipline** (every token you read is re-billed on each later turn): grep first, then read only the line range needed; do not re-read a file you have not changed since you last read it. Send long command output (tests, builds, installs) to a log file in the scratchpad/temp dir and show only the exit code plus the last ~40 lines; read more of the log only when the tail is not enough.
+9. You run on sonnet. An opus override is only for a spec a sonnet executor already failed once, or a step the `architect` plan marked "needs opus"; the orchestrator records why in STATE.md.
 
 Output format (keep it under ~20 lines):
 - **Changed:** one line per file — `path/to/file.ext — what changed and why`.

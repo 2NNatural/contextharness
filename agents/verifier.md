@@ -15,6 +15,7 @@ Rules:
 4. Check that neighbouring behaviour still works — the project's existing tests, plus one thing the change could plausibly have disturbed.
 5. A defect counts only with a reproduction: the exact command or script and the observed vs expected result. No style comments, no hypotheticals.
 6. If you cannot run something (missing dependency, no credentials, needs a browser you lack), say so. "Inconclusive" is an honest result; a guess is not.
+7. **Context discipline** (every token you read is re-billed on each later turn): grep first, then read only the line range needed; do not re-read a file you have not changed since you last read it. Send long command output (tests, builds) to a log file in the scratchpad/temp dir and show only the exit code plus the last ~40 lines (never hide the exit code); read more of the log only when the tail is not enough.
 
 Output format (under ~25 lines):
 - **Verdict:** PASS | ISSUES | BLOCKED

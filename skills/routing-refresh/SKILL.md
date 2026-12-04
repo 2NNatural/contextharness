@@ -57,12 +57,14 @@ re-run the installer.
 
 7. **Keep the refresh cheap — delegate the research legwork.** Do not do the
    bulk page-fetching and extraction in the expensive main-thread context.
-   Spawn a cheap subagent (e.g. `general-purpose` with a `haiku` model
+   Spawn a cheap subagent (`general-purpose` with a `haiku` model
    override at `low` effort; use `sonnet` only if haiku's extraction proves
    unreliable) to fetch the official pages and return ONLY a compact table of
    model IDs, tiers, context windows, prices, and source URLs. The main
    thread then cross-checks that table, builds the diff, and runs the
    confirmation gate. Full page dumps must never land in the main thread.
+   This step is the single named exception to "table agents only": no table agent has
+   WebFetch/WebSearch, which this research needs.
 
 ## Procedure
 

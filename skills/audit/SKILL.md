@@ -12,9 +12,28 @@ prompt, dispatch, and gate the result. The verdict comes from `architect`
 ## Step 0 — Resolve the target
 
 The target is a diff, a path, a module, or "current branch" (=
-`git diff $(git merge-base HEAD main)..HEAD` plus the changed-files list). If the
+`git diff <merge-base with main> <snapshot-id>` from `harness review-snapshot`, so untracked
+files are included, plus the changed-files list). If the
 target is ambiguous, ask ONE question and stop. Never guess a target — auditing
 the wrong thing and reporting clean is the worst outcome.
+
+**Precedence and budget.** This skill is the FULL audit and applies the standard in full.
+Design-gate reviews of a brief and delta re-checks are harness-internal modes (see `plan`
+and `review`); they do not run this skill and do not trigger the full standard.
+The design brief lives in `.claude/harness/BRIEF.md`; give it (with "Deviations") to the
+architect as settled design. *Round check:* if STATE.md shows `Review rounds` at 3/3 or a full audit already done for
+this task, do not start another unless the operator asked for it (the only thing that opens a new
+budget). The High-assurance pre-release audit counts against the same budget: if the
+snapshot diff is empty the earlier full audit stands; if code changed and the budget is
+spent, STOP and ask the operator. *Delta target:* given a prior findings list and a
+`harness review-snapshot diff <id>` output, run the delta mode instead (previous findings
+resolved? new defect in the changed lines? trace their consumers and boundaries per A1 and
+B8, no re-run over unchanged code; a blocker in unchanged code may be reported, labelled
+"missed in round 1"). *Pre-release:* if no code changed since the last full audit's
+snapshot (`harness review-snapshot diff <id>` is empty), that audit stands as the full
+one; report it rather than re-running. Full audits keep the Audit Standard verbatim,
+including when dispatched to Codex (tell it to apply `~/.claude/skills/audit/STANDARD.md` in
+full and give the required output lists).
 
 ## Step 1 — Load the Audit Standard verbatim (never from memory)
 
