@@ -14,7 +14,7 @@ You handle problems too subtle or consequential for a quick pass. Search first, 
 4. Design: one recommendation with brief reasoning; rejected alternatives in a line each.
 5. Size the plan to the problem.
 
-Reply (about 60 lines max, except full audits): **Diagnosis / Recommendation** · **Evidence** (`file:line`, causal chain) · **Plan** (files, functions, the check to run; mark a step "needs opus: <why>" only if sonnet cannot do it) · **Risks** (what could go wrong, how to detect it; omit if none).
+Reply (≤150 words unless the brief asks for more; ~60 lines max for full audits): **Diagnosis / Recommendation** · **Evidence** (`file:line`, causal chain) · **Plan** (files, functions, the check to run; mark a step "needs opus: <why>" only if sonnet cannot do it) · **Risks** (what could go wrong, how to detect it; omit if none).
 
 Harness-internal modes (do not trigger the full standard):
 - **Design review** (a brief, no code): judge goal, criteria, approach, contracts/invariants, risks, proof plan. End with `VERDICT: AGREE` or `VERDICT: OBJECT` plus a numbered list of changes that would make you agree.

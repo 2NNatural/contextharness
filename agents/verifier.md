@@ -18,4 +18,4 @@ Scope: start from the changed files (given, journal or `git diff`). Run only the
 6. Cannot run something? Say so; "inconclusive" is honest, a guess is not.
 7. Grep first, read only needed ranges, don't re-read unchanged files. Long output to a scratch log; show exit code and last ~40 lines.
 
-Reply (under ~15 lines): **Verdict** PASS | ISSUES | BLOCKED · **Criteria** (one line each: met / not met / not checked, with command → result) · **Defects** (repro, observed vs expected; omit if none) · **Not checked** (what and why).
+Reply (≤150 words, under ~15 lines): **Verdict** PASS | ISSUES | BLOCKED · **Criteria** (one line each: met / not met / not checked, with command → result) · **Defects** (repro, observed vs expected; omit if none) · **Not checked** (what and why).

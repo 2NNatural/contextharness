@@ -57,6 +57,7 @@ with `--top-model fable|opus`), then prints the one `/model` command to run.
 | `./install.sh --with-context-hook` / `--with-destructive-guard` | the two v1 hooks individually |
 | `./install.sh --remove-workflow-hooks` (etc.) | remove a hook group |
 | `./install.sh --with-codex-agents` | also write the Codex block (core + Codex addendum) into `~/.codex/AGENTS.md` |
+| `./install.sh --with-self-compact` / `--remove-self-compact` | activate the `mods/self-compact` mod (`compact_context` tool): adds three `env` keys to `settings.json` (existing values kept, incl. `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`, which only sets the default for agents without a pinned model). Part of `--recommended`; the mod files are always copied to `~/.claude/mods` |
 | `./install.sh --rollback` | restore the state from before the last install |
 | `./install.sh --uninstall` | remove everything the installer added; your own settings stay |
 | `cd <project> && <harness>/install.sh --init-inventory` | create `INTERFACES.md` for audits |
@@ -206,6 +207,7 @@ found.
 | `scripts/harness` | the CLI · `scripts/codex-refresh.sh` Codex CLI/broker refresh |
 | `config/codex-tiers` | Codex model/effort table |
 | `templates/INTERFACES.md` | interface-inventory template for audits |
+| `mods/self-compact/` | Claude Code plugin giving the model a `compact_context` tool (installed to `~/.claude/mods/self-compact`) |
 | `install.sh` | idempotent installer with rollback |
 | `tests/` | deterministic suite and live contract test |
 | `bench/` | benchmark tasks, runner and report |
