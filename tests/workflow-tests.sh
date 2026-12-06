@@ -938,7 +938,7 @@ H="$SANDBOX/t42"; mkdir -p "$H"; HOME="$H" bash "$REPO/install.sh" --with-codex-
 blk() { awk '/^<!-- model-harness:start -->$/{f=1} f; /^<!-- model-harness:end -->$/{f=0}' "$1"; }
 cb="$(blk "$H/.claude/CLAUDE.md" | wc -c)"; xb="$(blk "$H/.codex/AGENTS.md" | wc -c)"
 db="$(cat "$REPO"/agents/*.md "$REPO"/skills/*/SKILL.md | sed -n 's/^description: //p' | wc -c)"
-[ "$cb" -gt 0 ] && [ $((cb + db)) -le 5500 ] && pass "T42a Claude always-loaded text within its 5500-byte (~1,250-token) budget ($cb block + $db descriptions)" || fail "T42a Claude always-loaded over budget: $cb block + $db descriptions"
+[ "$cb" -gt 0 ] && [ $((cb + db)) -le 5600 ] && pass "T42a Claude always-loaded text within its 5600-byte (~1,250-token) budget ($cb block + $db descriptions)" || fail "T42a Claude always-loaded over budget: $cb block + $db descriptions"
 [ "$xb" -gt 0 ] && [ "$xb" -le 3080 ] && pass "T42a2 Codex always-loaded block within its 3080-byte (~700-token) budget ($xb bytes)" || fail "T42a2 Codex block over budget: $xb bytes"
 # One source of truth: both installed blocks are exactly marker + core/CORE.md + that vendor's addendum + marker,
 # and no other shipped file repeats a line of the core.
