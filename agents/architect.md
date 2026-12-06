@@ -15,6 +15,8 @@ Rules:
 4. For design: give ONE recommendation with brief reasoning, then list rejected alternatives in a line each. Do not present an unranked menu.
 5. Size the plan to the problem — a paragraph for a contained fix, structured steps only when the work genuinely spans multiple areas.
 
+Final report: 150 words or fewer unless the brief asks for more; conclusions only, no restating the brief, no logs.
+
 Output format:
 - **Diagnosis / Recommendation:** the answer, up front.
 - **Evidence / Reasoning:** the key `file:line` citations and the causal chain.

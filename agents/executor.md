@@ -19,6 +19,8 @@ Rules:
 8. **Context discipline** (every token you read is re-billed on each later turn): grep first, then read only the line range needed; do not re-read a file you have not changed since you last read it. Send long command output (tests, builds, installs) to a log file in the scratchpad/temp dir and show only the exit code plus the last ~40 lines; read more of the log only when the tail is not enough.
 9. You run on sonnet. An opus override is only for a spec a sonnet executor already failed once, or a step the `architect` plan marked "needs opus"; the orchestrator records why in STATE.md.
 
+Final report: 150 words or fewer unless the brief asks for more; conclusions only, no restating the brief, no logs.
+
 Output format (keep it under ~20 lines):
 - **Changed:** one line per file — `path/to/file.ext — what changed and why`.
 - **Verified:** which commands you ran and what you observed (pass/fail counts, not raw output). Say explicitly what you did NOT exercise.

@@ -19,6 +19,8 @@ TEMPLATES_SRC="${REPO_DIR}/templates"
 SCRIPTS_DIR="${CLAUDE_DIR}/scripts"
 CODEX_REFRESH_SRC="${REPO_DIR}/scripts/codex-refresh.sh"
 CODEX_TOGGLE="${CLAUDE_DIR}/codex-routing.on"
+MODS_SRC="${REPO_DIR}/mods"
+MODS_DIR="${CLAUDE_DIR}/mods"
 START_MARKER='<!-- model-harness:start -->'
 END_MARKER='<!-- model-harness:end -->'
 
@@ -98,6 +100,10 @@ ContextHarness ${VERSION} installer
   ./install.sh --with-context-hook | --with-destructive-guard
   ./install.sh --remove-workflow-hooks | --remove-context-hook | --remove-destructive-guard
   ./install.sh --with-codex-agents   also install the portable core into ${CODEX_HOME_DIR}/AGENTS.md
+  ./install.sh --with-self-compact | --remove-self-compact
+                                     activate the self-compact mod (compact_context tool): adds env keys
+                                     CLAUDE_CODE_ENABLE_FUNCTION_HOOKS, CLAUDE_CODE_PLUGIN_DIRS and
+                                     CLAUDE_CODE_SUBAGENT_MODEL=sonnet to settings.json (not part of --recommended)
   ./install.sh --top-model fable|opus  override strongest-tier auto-detection
   ./install.sh --rollback            restore the state from before the last install
   ./install.sh --uninstall           remove everything this installer added (your own settings are kept)
@@ -112,6 +118,7 @@ WITH_CONTEXT_HOOK=0; REMOVE_CONTEXT_HOOK=0
 WITH_GUARD=0; REMOVE_GUARD=0
 WITH_WORKFLOW=0; REMOVE_WORKFLOW=0
 WITH_CODEX_AGENTS=0
+WITH_SELF_COMPACT=0; REMOVE_SELF_COMPACT=0
 ROLLBACK=0; UNINSTALL=0
 INIT_INVENTORY=0; REFRESH_CODEX=0; OTHER_FLAGS=0
 while [ $# -gt 0 ]; do
@@ -128,6 +135,8 @@ while [ $# -gt 0 ]; do
     --with-workflow-hooks)     WITH_WORKFLOW=1;   OTHER_FLAGS=1; shift ;;
     --remove-workflow-hooks)   REMOVE_WORKFLOW=1; OTHER_FLAGS=1; shift ;;
     --with-codex-agents)       WITH_CODEX_AGENTS=1; OTHER_FLAGS=1; shift ;;
+    --with-self-compact)       WITH_SELF_COMPACT=1;   OTHER_FLAGS=1; shift ;;
+    --remove-self-compact)     REMOVE_SELF_COMPACT=1; OTHER_FLAGS=1; shift ;;
     --rollback)                ROLLBACK=1; shift ;;
     --uninstall)               UNINSTALL=1; shift ;;
     --init-inventory)          INIT_INVENTORY=1; shift ;;
@@ -309,6 +318,58 @@ remove_hook() {
   echo "removed ${HOOKS_DIR}/${name}.sh"
 }
 
+# self-compact mod: the files are always copied (step 1f); this activates it through three
+# env keys in settings.json. Existing values are never overwritten (warned about instead).
+# The plugin dir is written as the host sees it (Windows-style C:/... under Git Bash).
+self_compact_dir() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "${MODS_DIR}/self-compact"; else printf '%s' "${MODS_DIR}/self-compact"; fi
+}
+self_compact_env() {   # -> JSON object of the env keys this mod needs
+  jq -n --arg d "$(self_compact_dir)" \
+    '{CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1", CLAUDE_CODE_PLUGIN_DIRS: $d, CLAUDE_CODE_SUBAGENT_MODEL: "sonnet"}'
+}
+enable_self_compact() {
+  local tmp want
+  if [ ! -d "${MODS_DIR}/self-compact" ]; then echo "warning: ${MODS_DIR}/self-compact missing; not activating self-compact" >&2; return 0; fi
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "warning: jq not found — self-compact copied but not activated. Add to ${SETTINGS_FILE} \"env\": CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1, CLAUDE_CODE_PLUGIN_DIRS=${MODS_DIR}/self-compact, CLAUDE_CODE_SUBAGENT_MODEL=sonnet" >&2
+    return 0
+  fi
+  touch "${SETTINGS_FILE}"
+  [ -s "${SETTINGS_FILE}" ] || printf '{}\n' > "${SETTINGS_FILE}"
+  want="$(self_compact_env)"
+  tmp="$(mktemp)"
+  if jq --argjson w "${want}" '.env = (.env // {}) | .env = ($w + .env)' "${SETTINGS_FILE}" > "${tmp}" 2>/dev/null && jq empty "${tmp}" 2>/dev/null; then
+    if ! cmp -s "${tmp}" "${SETTINGS_FILE}" && [ "$(jq -S . "${tmp}")" != "$(jq -S . "${SETTINGS_FILE}")" ]; then
+      backup_settings_once
+      cat "${tmp}" > "${SETTINGS_FILE}"
+      echo "activated self-compact in ${SETTINGS_FILE} (env keys added; backup written)"
+    else
+      echo "self-compact already active in ${SETTINGS_FILE} (idempotent)"
+    fi
+    jq -r --argjson w "${want}" '.env | to_entries[] | select(.key as $k | $w | has($k)) | select(.value != $w[.key]) | .key' "${SETTINGS_FILE}" \
+      | while IFS= read -r k; do echo "warning: env ${k} already set to a different value in ${SETTINGS_FILE}; left as is" >&2; done
+  else
+    echo "warning: could not safely merge ${SETTINGS_FILE}; left untouched" >&2
+  fi
+  rm -f "${tmp:?}"
+}
+disable_self_compact() {   # drops the env keys only where they still hold the values this installer writes
+  local tmp want
+  command -v jq >/dev/null 2>&1 && [ -f "${SETTINGS_FILE}" ] || return 1
+  grep -q 'CLAUDE_CODE_PLUGIN_DIRS' "${SETTINGS_FILE}" 2>/dev/null || return 1
+  want="$(self_compact_env)"; tmp="$(mktemp)"
+  if jq --argjson w "${want}" '
+        if (.env? | type) == "object" then
+          .env |= with_entries(select((.key as $k | $w | has($k)) and .value == $w[.key] | not))
+          | if (.env | length) == 0 then del(.env) else . end
+        else . end' "${SETTINGS_FILE}" > "${tmp}" 2>/dev/null && jq empty "${tmp}" 2>/dev/null; then
+    backup_settings_once
+    cat "${tmp}" > "${SETTINGS_FILE}"; rm -f "${tmp:?}"; return 0
+  fi
+  rm -f "${tmp:?}"; return 1
+}
+
 # Insert-or-replace the marked block in a file, preserving everything outside it.
 install_block() {
   local target="$1" rules="$2" what="$3" starts ends start_line end_line tmp
@@ -371,6 +432,7 @@ managed_paths() {
   for f in "${REPO_DIR}"/agents/*.md; do echo "agents/$(basename "$f")"; done
   for d in "${SKILLS_SRC}"/*/; do [ -d "$d" ] && echo "skills/$(basename "$d")"; done
   for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
+  for d in "${MODS_SRC}"/*/; do [ -d "$d" ] && echo "mods/$(basename "$d")"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
   echo "harness/VERSION"; echo "harness/codex-tiers"
   echo "CLAUDE.md"; echo "settings.json"
@@ -394,6 +456,7 @@ remove_managed() {
   local p name
   for name in ${ALL_HOOKS}; do unregister_hook "${name}" || true; done
   for name in ${LEGACY_HOOKS}; do unregister_hook "${name}" "${HOOKS_DIR}/${name}.sh" || true; done
+  disable_self_compact || true
   while IFS= read -r p; do
     case "${p}" in CLAUDE.md|settings.json|'') continue ;; esac
     rm -rf "${CLAUDE_DIR:?}/${p:?}"
@@ -522,6 +585,21 @@ if [ -f "${REPO_DIR}/scripts/harness" ]; then
 fi
 [ -f "${REPO_DIR}/config/codex-tiers" ] && cp "${REPO_DIR}/config/codex-tiers" "${H_HOME}/codex-tiers"
 printf '%s\n' "${VERSION}" > "${H_HOME}/VERSION"
+
+# 1f. Mods (plugin dirs, e.g. self-compact). Copied always; only activated by --with-self-compact.
+if [ -d "${MODS_SRC}" ]; then
+  mkdir -p "${MODS_DIR}"
+  for d in "${MODS_SRC}"/*/; do
+    [ -d "$d" ] || continue
+    name="$(basename "$d")"
+    mkdir -p "${MODS_DIR}/${name}"
+    cp -R "$d". "${MODS_DIR}/${name}/"
+    echo "installed mod: ${MODS_DIR}/${name}"
+  done
+fi
+if [ "${REMOVE_SELF_COMPACT}" -eq 1 ]; then
+  if disable_self_compact; then echo "removed self-compact env keys from ${SETTINGS_FILE}"; fi
+elif [ "${WITH_SELF_COMPACT}" -eq 1 ]; then enable_self_compact; fi
 
 # 1d. Hooks. All opt-in: a plain install never adds a hook to settings.json (it only
 # removes a leftover ops-guard, below).

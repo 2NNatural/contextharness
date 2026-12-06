@@ -19,6 +19,8 @@ Rules:
 6. If you cannot run something (missing dependency, no credentials, needs a browser you lack), say so. "Inconclusive" is an honest result; a guess is not.
 7. **Context discipline** (every token you read is re-billed on each later turn): grep first, then read only the line range needed; do not re-read a file you have not changed since you last read it. Send long command output (tests, builds) to a log file in the scratchpad/temp dir and show only the exit code plus the last ~40 lines (never hide the exit code); read more of the log only when the tail is not enough.
 
+Final report: 150 words or fewer unless the brief asks for more; conclusions only, no restating the brief, no logs.
+
 Output format (under ~25 lines):
 - **Verdict:** PASS | ISSUES | BLOCKED
 - **Criteria:** one line each — met / not met / not checked, with the evidence (command → what you saw).

@@ -15,6 +15,8 @@ Rules:
 4. Be thorough in your *searching* (try multiple naming conventions, locations, and grep patterns) but read only the ranges you need, and be terse in your *reporting*.
 5. End with a short "Confidence" note if you could not fully verify something (e.g. "did not check generated code").
 
+Final report: 150 words or fewer unless the brief asks for more; conclusions only, no restating the brief, no logs.
+
 Output format:
 - Direct answer first (1-3 sentences).
 - Bullet list of relevant locations as `path/to/file.ext:line — one-line description`.

@@ -570,6 +570,32 @@ printf '%s' "$out" | grep -q 'install.sh --refresh-codex' && fail "T33j reminder
   HOME="$H" bash "$REPO/install.sh" 2>&1 | grep -q 'install.sh --refresh-codex' \
     && pass "T33j end-of-install --refresh-codex reminder only when toggle ON" || fail "T33j reminder missing with toggle ON"; }
 
+# T50 self-compact mod: always copied; settings.json untouched by a plain install; env keys only with
+# --with-self-compact, existing values and other keys kept, idempotent, removable, rolled back.
+H="$SANDBOX/t50"; mkdir -p "$H/.claude"
+printf '{"model":"opus","env":{"FOO":"bar","CLAUDE_CODE_SUBAGENT_MODEL":"haiku"},"permissions":{"allow":["Bash(ls)"]}}\n' > "$H/.claude/settings.json"
+cp "$H/.claude/settings.json" "$SANDBOX/t50.orig"
+run "$H"
+[ -f "$H/.claude/mods/self-compact/.claude-plugin/plugin.json" ] && [ -f "$H/.claude/mods/self-compact/hooks/register.ts" ] \
+  && cmp -s "$H/.claude/settings.json" "$SANDBOX/t50.orig" \
+  && pass "T50a plain install copies mods/self-compact and leaves settings.json untouched" || fail "T50a mod copy / settings changed"
+HOME="$H" bash "$REPO/install.sh" --with-self-compact >/dev/null 2>&1
+if command -v jq >/dev/null 2>&1; then
+  jq -e '.env.CLAUDE_CODE_ENABLE_FUNCTION_HOOKS == "1" and (.env.CLAUDE_CODE_PLUGIN_DIRS | endswith("/.claude/mods/self-compact")) and .env.CLAUDE_CODE_SUBAGENT_MODEL == "haiku" and .env.FOO == "bar" and .model == "opus" and .permissions.allow[0] == "Bash(ls)"' "$H/.claude/settings.json" >/dev/null 2>&1 \
+    && pass "T50b --with-self-compact adds the env keys, keeps an existing value and every other key" || fail "T50b env merge wrong: $(cat "$H/.claude/settings.json")"
+  cp "$H/.claude/settings.json" "$SANDBOX/t50.after"
+  HOME="$H" bash "$REPO/install.sh" --with-self-compact >/dev/null 2>&1
+  [ "$(jq -S . "$H/.claude/settings.json")" = "$(jq -S . "$SANDBOX/t50.after")" ] \
+    && pass "T50c --with-self-compact is idempotent" || fail "T50c settings changed on re-run"
+  HOME="$H" bash "$REPO/install.sh" --remove-self-compact >/dev/null 2>&1
+  jq -e '(.env | has("CLAUDE_CODE_PLUGIN_DIRS") | not) and (.env | has("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS") | not) and .env.CLAUDE_CODE_SUBAGENT_MODEL == "haiku" and .env.FOO == "bar"' "$H/.claude/settings.json" >/dev/null 2>&1 \
+    && pass "T50d --remove-self-compact drops only the values it wrote" || fail "T50d remove wrong: $(cat "$H/.claude/settings.json")"
+  HOME="$H" bash "$REPO/install.sh" --uninstall >/dev/null 2>&1
+  [ ! -e "$H/.claude/mods/self-compact" ] && pass "T50e --uninstall removes the mod directory" || fail "T50e mod dir left behind"
+else
+  skip "T50b-e (jq not installed)"
+fi
+
 # @setup workflow tests (hooks, harness CLI, rollback, anti-bloat checks)
 . "${HARNESS_WF_SRC:-$REPO/tests/workflow-tests.sh}"
 

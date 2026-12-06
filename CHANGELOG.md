@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — self-compact mod, report discipline
+
+- `mods/self-compact/`: plugin that gives the model a `compact_context` tool (runs `/compact` at the end of the turn). `install.sh` always copies it to `~/.claude/mods/self-compact`; `--with-self-compact` (not part of `--recommended`) adds env keys `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`, `CLAUDE_CODE_PLUGIN_DIRS` (the mod dir) and `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` to `settings.json`, never overwriting an existing value; `--remove-self-compact`, `--uninstall` and `--rollback` undo it. Tests T50a-e.
+- `routing-rules.md`: executor is always sonnet (raise effort to `high`; opus only after a failed high-effort sonnet run); a late agent notification gets a one-line reply; compaction is automatic and the model calls `compact_context` at breakpoints.
+- `agents/` scout, executor, verifier, architect: final report capped at 150 words, conclusions only.
+
 ## Unreleased — lean harness
 
 - Two modes only: Normal (executor + separate scoped verifier) and Careful (only when asked or for irreversible/data work). `routing-rules.md`, plan/review/audit/verify skills and the verifier are aligned; verification is scoped to changed files. `tests/run-tests.sh --only <regex>` runs a scoped subset.
