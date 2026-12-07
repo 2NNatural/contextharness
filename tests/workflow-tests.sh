@@ -557,13 +557,16 @@ fl="$(cat "$GEM_STUB_LOG.flags")"; cwd="$(cat "$GEM_STUB_LOG.cwd")"
 grep -q 'model=gemini-4-neon-xhigh format=json' "$GEM_STUB_LOG" && printf '%s' "$fl" | grep -q -- '--disable-slash-commands' \
   && ! printf '%s' "$fl" | grep -q -e '--mode ' -e '--dangerously' && [ "$cwd" != "$(cd "$GP" && pwd -P)" ] && [ ! -d "$cwd" ] \
   && grep -qx results.txt "$GEM_STUB_LOG.ls" && grep -qx .git "$GEM_STUB_LOG.ls" && ! grep -qx ign "$GEM_STUB_LOG.ls" \
-  && printf '%s' "$R" | grep -q '=== Gemini evaluation — gemini-4-neon-xhigh via Antigravity CLI' && printf '%s' "$R" | grep -q 'NEON ASSESSMENT: keep the current approach.' && printf '%s' "$R" | grep -qF 'Line "two".' \
-  && pass "T40q default slug gemini-4-neon-xhigh, agy -p JSON headless, no plan mode or skip-permissions, run in a removed copy (tracked+untracked+.git, not ignored), response unedited and attributed" || fail "T40q: $R / $(cat "$GEM_STUB_LOG") / $fl / $cwd / $(tr '\n' ' ' < "$GEM_STUB_LOG.ls")"
+  && rf="$GP/$(printf '%s' "$R" | sed -n 's/^GEMINI-OK: evaluate by gemini-4-neon-xhigh, 2 lines, saved to //p')" && [ -f "$rf" ] && case "$rf" in "$GP/.claude/harness/gemini/"*-evaluate.md) true ;; *) false ;; esac \
+  && grep -qx 'NEON ASSESSMENT: keep the current approach.' "$rf" && grep -qxF 'Line "two".' "$rf" && grep -q '^# Gemini evaluate — gemini-4-neon-xhigh' "$rf" && grep -qF "$exp_p" "$rf" \
+  && ! printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
+  && pass "T40q default slug gemini-4-neon-xhigh, agy -p JSON headless, no plan mode or skip-permissions, run in a removed copy (tracked+untracked+.git, not ignored); response saved unedited and attributed to a report file, never printed" || fail "T40q: $R / $(cat "$GEM_STUB_LOG") / $fl / $cwd / $(tr '\n' ' ' < "$GEM_STUB_LOG.ls")"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model gemini-4-carbon-high - 2>&1)"
-grep -q 'model=gemini-4-carbon-high' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'gemini-4-carbon-high' \
-  && pass "T40r --model overrides the default Gemini slug" || fail "T40r: $R"
+grep -q 'model=gemini-4-carbon-high' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'GEMINI-OK: evaluate by gemini-4-carbon-high' \
+  && [ -n "$(ls "$GP/.claude/harness/gemini/")" ] && ! grep -q '\.claude' "$GEM_STUB_LOG.ls" && ! grep -q -- '-evaluate.md' "$GEM_STUB_LOG.ls" \
+  && pass "T40r --model overrides the default Gemini slug; earlier Gemini reports are not in Gemini's copy" || fail "T40r: $R"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_WRITE=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
-[ "$(cat "$GP/f.txt")" = a ] && [ -z "$(git -C "$GP" status --porcelain -- f.txt)" ] && printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
+[ "$(cat "$GP/f.txt")" = a ] && [ -z "$(git -C "$GP" status --porcelain -- f.txt)" ] && printf '%s' "$R" | grep -q 'GEMINI-OK' \
   && pass "T40s an agy run that edits files changes only the disposable copy, never the project" || fail "T40s project modified: $(cat "$GP/f.txt")"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model bogus - 2>&1)"; rc=$?
 R2="$(cd "$GP" && echo purpose | PATH="/usr/bin:/bin" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
@@ -582,21 +585,21 @@ There is no required number of findings and no expectation that changes are need
 Give your overall view, supporting evidence, and material uncertainties. Recommend action only where the evidence warrants it. Do not modify the project."
 got_a="$(cat "$GEM_STUB_LOG.prompt")"
 [ "${got_a#"$exp_a"}" != "$got_a" ] && printf '%s' "$got_a" | grep -q 'sub/results.txt — latest run' && grep -qx results.txt "$GEM_STUB_LOG.ls" \
-  && printf '%s' "$R" | grep -q '=== Gemini response — gemini-4-neon-xhigh' && printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
+  && rf="$GP/$(printf '%s' "$R" | sed -n 's/^GEMINI-OK: ask by gemini-4-neon-xhigh, 2 lines, saved to //p')" && [ -f "$rf" ] && grep -qx 'NEON ASSESSMENT: keep the current approach.' "$rf" && ! printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
   && ! printf '%s' "$got_a" | grep -qiE 'improve|what should|suggest changes' \
-  && pass "T40v gemini-ask sends the fixed neutral question prompt (no request for changes) with context, on a repo copy, response attributed and unedited" || fail "T40v: $R / $got_a"
+  && pass "T40v gemini-ask sends the fixed neutral question prompt (no request for changes) with context, on a repo copy, response saved unedited to a report file" || fail "T40v: $R / $got_a"
 NR="$SANDBOX/t40norepo"; mkdir -p "$NR"; echo x > "$NR/stray"
 R="$(cd "$NR" && echo 'a general question' | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-ask - 2>&1)"
 R2="$(cd "$NR" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
-printf '%s' "$R" | grep -q 'NEON ASSESSMENT' && ! grep -q stray "$GEM_STUB_LOG.ls" && grep -q 'No repository is attached' "$GEM_STUB_LOG.prompt" && [ "$rc2" = 1 ] \
-  && pass "T40w outside a repo, gemini-ask runs in an empty directory (nothing copied) and gemini-evaluate refuses" || fail "T40w: $R / $(cat "$GEM_STUB_LOG.ls") / rc2=$rc2 $R2"
+printf '%s' "$R" | grep -q "GEMINI-OK: ask by gemini-4-neon-xhigh, 2 lines, saved to $CFG/harness/gemini/" && ! grep -q stray "$GEM_STUB_LOG.ls" && grep -q 'No repository is attached' "$GEM_STUB_LOG.prompt" && [ "$rc2" = 1 ] \
+  && pass "T40w outside a repo, gemini-ask runs in an empty directory (nothing copied, report under the harness dir) and gemini-evaluate refuses" || fail "T40w: $R / $(cat "$GEM_STUB_LOG.ls") / rc2=$rc2 $R2"
 f="$REPO/skills/gemini-ask/SKILL.md"
-grep -qx 'disable-model-invocation: true' "$f" && grep -q 'exactly as printed' "$f" && grep -q 'Equal standing' "$f" && grep -q 'Keep disagreements visible' "$f" && grep -q 'Then stop' "$f" \
-  && pass "T40x /gemini-ask is manual-only, relays Gemini verbatim, then engages as a peer with disagreements kept visible, and stops" || fail "T40x gemini-ask skill contract"
+grep -qx 'disable-model-invocation: true' "$f" && grep -q 'Do not reproduce, paraphrase or summarise it' "$f" && grep -q 'Equal standing' "$f" && grep -q 'Keep disagreements visible' "$f" && grep -q 'Then stop' "$f" \
+  && pass "T40x /gemini-ask is manual-only, leaves Gemini's reply in its file (not repeated), then engages as a peer with disagreements kept visible, and stops" || fail "T40x gemini-ask skill contract"
 f="$REPO/skills/gemini-evaluate/SKILL.md"
-grep -qx 'disable-model-invocation: true' "$f" && grep -q 'unedited' "$f" && grep -q 'Then stop' "$f" \
+grep -qx 'disable-model-invocation: true' "$f" && grep -q 'Do not open or read it' "$f" && grep -q 'Then stop' "$f" \
   && ! grep -rn 'gemini-4-neon' "$REPO/core" "$REPO/skills" "$REPO/agents" "$REPO/scripts" >/dev/null 2>&1 \
-  && pass "T40u /gemini-evaluate is manual-only (model invocation disabled), relays unedited, stops; model slug lives only in config/gemini-model" || fail "T40u skill contract or model-slug drift"
+  && pass "T40u /gemini-evaluate is manual-only (model invocation disabled), never reads the report into context, stops; model slug lives only in config/gemini-model" || fail "T40u skill contract or model-slug drift"
 PYS="$SANDBOX/t40py"; mkdir -p "$PYS"; printf '#!/bin/sh\nexit 0\n' > "$PYS/python"; chmod +x "$PYS/python"
 R="$( PATH="$PYS"; . "$HK/harness-lib.sh"; h_python )"
 [ "$R" = python ] && pass "T40i h_python falls back to 'python' when python3 is absent" || fail "T40i h_python returned [$R]"

@@ -204,9 +204,11 @@ cmd_gemini() {
   # Manual only (/gemini-evaluate, /gemini-ask). Sends a fixed neutral prompt to a Gemini model
   # through the Antigravity CLI in headless mode (`agy -p`) and prints its answer unedited.
   # Read-only by construction: agy runs in a disposable copy of the repository (tracked and
-  # untracked non-ignored files plus .git), because headless agy defaults to auto mode, which
-  # approves workspace edits, and --mode plan would rewrite the prompt as a planning request.
-  # Outside a git repository, /gemini-ask runs in an empty directory. Never
+  # untracked non-ignored files plus .git, minus earlier Gemini reports), because headless agy
+  # defaults to auto mode, which approves workspace edits, and --mode plan would rewrite the prompt
+  # as a planning request. Outside a git repository, /gemini-ask runs in an empty directory.
+  # The response goes to a report file, not stdout, so it never passes through Claude's
+  # context unless Claude reads it on purpose (/gemini-ask). Never
   # --dangerously-skip-permissions. Slugs: `agy models` (an unknown slug fails, never falls back).
   local kind="$1"; shift
   need_jq
@@ -231,7 +233,7 @@ cmd_gemini() {
   [ -n "${root}" ] || [ "${kind}" = ask ] || { echo "harness: gemini-evaluate needs a git repository (not inside one: ${PWD})" >&2; exit 1; }
   local ws; ws="$(mktemp -d)" || exit 1
   if [ -n "${root}" ]; then
-    ( cd "${root}" && git ls-files -z -co --exclude-standard | tar --null -T - -cf - 2>/dev/null ) | tar -C "${ws}" -xf - \
+    ( cd "${root}" && git ls-files -z -co --exclude-standard -- . ':(exclude).claude/harness/gemini' | tar --null -T - -cf - 2>/dev/null ) | tar -C "${ws}" -xf - \
       && { [ ! -d "${root}/.git" ] || cp -R "${root}/.git" "${ws}/.git"; } \
       || { echo "harness: could not copy the repository for Gemini" >&2; rm -rf "${ws}"; exit 1; }
   fi
@@ -281,10 +283,16 @@ ${extra}"
     echo "An unknown model slug fails here instead of falling back: \`agy models\` lists the slugs this account accepts."
     rm -f "${out}" "${out}.err"; exit 6
   fi
-  local label="evaluation"; [ "${kind}" = ask ] && label="response"
-  echo "=== Gemini ${label} — ${model} via Antigravity CLI (ran on a disposable copy; text below is Gemini's, unedited) ==="
-  printf '%s\n' "${resp}"
-  echo "=== end of Gemini ${label} ==="
+  local rdir="${H_DIR}/gemini"; [ -n "${root}" ] && rdir="${root}/.claude/harness/gemini"
+  mkdir -p "${rdir}" || { echo "harness: cannot create ${rdir}" >&2; rm -f "${out}" "${out}.err"; exit 1; }
+  local rep; rep="${rdir}/$(date '+%Y%m%d-%H%M%S')-${kind}.md"; [ -e "${rep}" ] && rep="${rep%.md}-$$.md"
+  { echo "# Gemini ${kind} — ${model} via Antigravity CLI"
+    echo; echo "$(date '+%Y-%m-%d %H:%M') · ran read-only on a disposable copy of ${root:-no repository} · text below is Gemini's, unedited"
+    echo; echo "---"; echo; printf '%s\n' "${resp}"
+    echo; echo "---"; echo; echo "## Prompt as sent"; echo; echo '````'; printf '%s\n' "${prompt}"; echo '````'
+  } > "${rep}"
+  local shown="${rep}"; [ -n "${root}" ] && shown="${rep#"${root}"/}"
+  echo "GEMINI-OK: ${kind} by ${model}, $(printf '%s\n' "${resp}" | wc -l | tr -d ' ') lines, saved to ${shown}"
   grep -i -E 'denied|not allowed|permission' "${out}.err" 2>/dev/null | head -5 | awk '{print "agy notice: " $0}'
   rm -f "${out}" "${out}.err"
 }

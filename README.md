@@ -129,17 +129,20 @@ then sends a fixed, neutral evaluation prompt through the Antigravity CLI in hea
 repository (tracked and untracked files plus `.git`; git-ignored files are left out), so it reads the code and
 evidence directly but cannot change your project: headless `agy` defaults to auto mode, which approves workspace
 edits, and `--mode plan` would turn the prompt into a planning request, so neither is relied on.
-The answer comes back verbatim, labelled as Gemini's, and Claude stops: no rebuttal, no summary, no fixes until you
-ask. The default slug is `gemini-4-neon-xhigh` (`config/gemini-model`; `agy models` lists the others, and an unknown
+Gemini's answer is saved unedited to `.claude/harness/gemini/<timestamp>-evaluate.md` with the prompt as sent.
+Claude replies with the path and stops. It never opens the report (no tokens spent on it, no chance to alter it):
+no rebuttal, no summary, no fixes until you ask. Earlier reports are left out of the copy Gemini works on, so
+they cannot anchor a new run. The default slug is `gemini-4-neon-xhigh` (`config/gemini-model`; `agy models` lists the others, and an unknown
 slug fails instead of silently falling back). Requires `agy` on PATH and signed in, and `jq`.
 
 For a narrower question, `/gemini-ask <subject>` sends one specific subject (a module, a design choice, a proposal
 next to the current state) through the same read-only path, wrapped in a fixed prompt with the same tone: assess it
 on the evidence, hold the current approach and any alternative to the same standard, no expectation of change.
-Claude passes along facts and file locations but not its own view, so Gemini's answer is independent. You get
-Gemini's reply verbatim first. Then Claude responds to it as a peer: where it agrees, where it disagrees and on
+Claude passes along facts and file locations but not its own view, so Gemini's answer is independent. Gemini's
+reply goes to a `-ask.md` report the same way. Claude reads it once and does not repeat it. Its reply is the path
+plus its response as a peer: where it agrees, where it disagrees and on
 what evidence, and what neither can tell. Disagreements stay visible rather than being merged into a consensus.
-Nothing is changed until you decide. Outside a git repository `/gemini-ask` runs with no files attached.
+Nothing is changed until you decide. Outside a git repository `/gemini-ask` runs with no files attached and saves to `~/.claude/harness/gemini/`.
 
 ## Model routing
 

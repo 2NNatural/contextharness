@@ -1,6 +1,6 @@
 ---
 name: gemini-ask
-description: Manual only (/gemini-ask). Ask Gemini (via the Antigravity CLI) for an independent, read-only view on a specific question; relay it verbatim, then engage with it as a peer.
+description: Manual only (/gemini-ask). Ask Gemini (via the Antigravity CLI) for an independent, read-only view on a specific question; saves the reply to a file, then Claude engages with it as a peer.
 argument-hint: "<question or subject> [--model <agy-model-slug>]"
 disable-model-invocation: true
 ---
@@ -27,8 +27,9 @@ Write the question to `<scratch>/question.txt` and the context to `<scratch>/con
 The script wraps the question in a fixed neutral prompt (do not alter or extend it) and runs it headless through the Antigravity CLI (`agy -p`) in a disposable copy of the repository, so Gemini reads the evidence directly but cannot change the project. GEMINI-UNAVAILABLE / GEMINI-FAILED: report the line as-is and stop; do not answer in Gemini's place.
 
 ## 4. Return
-- One line: `Gemini (<model>) on: "<question as sent>"`.
-- Gemini's response exactly as printed between the `=== Gemini response` markers: complete and unedited. Never replace it with a summary, and never reorder, filter or soften it. Include any `agy notice:` lines verbatim.
+Gemini's response is saved, unedited, to the report file named on the `GEMINI-OK` line. The operator reads it there.
+- Start with one line: `Gemini (<model>) on: "<question as sent>"`, followed by the report path, and any `agy notice:` lines verbatim.
+- Read the report once, down to `## Prompt as sent`. Do not reproduce, paraphrase or summarise it in your reply. Refer to its points by topic or a few quoted words.
 - Then, under its own heading, **Claude's response to Gemini**: engage with its substantive points as a peer's.
   - For each point that matters: agree and say why, disagree and give the evidence, or say you cannot tell and what would settle it. Read-only checks (reading files, running existing tests) to test a contested claim are fine.
   - Equal standing: Gemini's view is not overruled by default and not deferred to by default. Hold your own position, the current state and every alternative to the same evidentiary standard. If Gemini's argument is stronger than your earlier position, say so plainly and update.

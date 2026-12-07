@@ -1,6 +1,6 @@
 ---
 name: gemini-evaluate
-description: Manual only (/gemini-evaluate). Independent read-only Gemini evaluation (via the Antigravity CLI) of the repository against its intended purpose; returns Gemini's assessment unedited and stops.
+description: Manual only (/gemini-evaluate). Independent read-only Gemini evaluation (via the Antigravity CLI) of the repository against its intended purpose; saves Gemini's assessment unedited to a report file and stops.
 argument-hint: "[intended purpose] [--model <agy-model-slug>]"
 disable-model-invocation: true
 ---
@@ -27,9 +27,8 @@ Write the purpose to `<scratch>/purpose.txt` and the evidence list to `<scratch>
 The script sends the fixed evaluation prompt (do not alter, extend or reframe it), runs it headless through the Antigravity CLI (`agy -p`) in a disposable copy of the repository, so Gemini reads everything directly but cannot change the project. GEMINI-UNAVAILABLE / GEMINI-FAILED: report the line as-is and stop; do not substitute your own evaluation.
 
 ## 4. Return
-Reply with, in order:
-- One line: `Gemini evaluation (<model>), purpose as given: "<purpose>"`.
-- Gemini's assessment exactly as printed between the `=== Gemini evaluation` markers: complete, unedited, not summarised, reordered, filtered, softened or annotated.
+Gemini's assessment is saved, unedited, to the report file named on the `GEMINI-OK` line. Do not open or read it: it is for the operator, and reading it would only put it in your context. Reply with exactly:
+- `Gemini evaluation (<model>), purpose as given: "<purpose>"`, followed by the report path.
 - Any `agy notice:` lines the script printed, verbatim.
 
-Then stop. Do not add agreement, rebuttal, ranking or a summary of findings; do not start fixes, branches, plans or follow-up agents. Implementation happens only if the operator asks for it afterwards.
+Then stop. Do not comment on, summarise or rank the assessment, and do not start fixes, branches, plans or follow-up agents. Implementation happens only if the operator asks for it afterwards.
