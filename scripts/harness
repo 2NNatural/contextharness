@@ -198,18 +198,19 @@ ${prompt}"
 }
 
 cmd_gemini() {
-  # harness gemini-evaluate [--model <id>] <purpose-file | -> [evidence-file]
-  # Manual only (the /gemini-evaluate skill). Sends the fixed neutral evaluation prompt to a
-  # Gemini model through the Antigravity CLI (`agy -p`, headless), run from the repository root so
-  # it reads the repo itself, and prints its answer unedited. Read-only: `--mode plan` where this
-  # agy build offers it, never --dangerously-skip-permissions, stdin closed (agy print mode can
-  # hang on an open stdin), and a before/after snapshot of the working tree so any modification
-  # is reported whatever agy's own permission settings allow.
+  # harness gemini-evaluate [--model <slug>] <purpose-file | -> [evidence-file]
+  # Manual only (the /gemini-evaluate skill). Sends the fixed neutral evaluation prompt to a Gemini
+  # model through the Antigravity CLI in headless mode (`agy -p`) and prints its answer unedited.
+  # Read-only by construction: agy runs in a disposable copy of the repository (tracked and
+  # untracked non-ignored files plus .git), because headless agy defaults to auto mode, which
+  # approves workspace edits, and --mode plan would rewrite the prompt as a planning request.
+  # Never --dangerously-skip-permissions. Slugs: `agy models` (an unknown slug fails, never falls back).
+  need_jq
   local model=""
   if [ "${1:-}" = "--model" ]; then model="${2:-}"; shift 2 2>/dev/null || shift; fi
   case "${1:-}" in --model=*) model="${1#--model=}"; shift ;; esac
   local pf="${1:-}" ef="${2:-}"
-  [ -n "${pf}" ] || { echo "usage: harness gemini-evaluate [--model <id>] <purpose-file | -> [evidence-file]" >&2; exit 1; }
+  [ -n "${pf}" ] || { echo "usage: harness gemini-evaluate [--model <slug>] <purpose-file | -> [evidence-file]" >&2; exit 1; }
   command -v agy >/dev/null 2>&1 || { echo "GEMINI-UNAVAILABLE: the Antigravity CLI (agy) is not on PATH. No evaluation was run."; exit 4; }
   if [ -z "${model}" ]; then
     local mf="${H_DIR}/gemini-model"; [ -f "${mf}" ] || mf="${SELF_DIR}/../config/gemini-model"
@@ -219,7 +220,15 @@ cmd_gemini() {
   local purpose; if [ "${pf}" = "-" ]; then purpose="$(cat)"; else purpose="$(cat "${pf}")" || exit 1; fi
   [ -n "$(printf '%s' "${purpose}" | tr -d '[:space:]')" ] || { echo "harness: the purpose is empty" >&2; exit 1; }
   local evidence=""; [ -n "${ef}" ] && { evidence="$(cat "${ef}")" || exit 1; }
-  local root; root="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null)" || root="${PWD}"
+  local root; root="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null)" || root=""
+  local ws; ws="$(mktemp -d)" || exit 1
+  if [ -n "${root}" ]; then
+    ( cd "${root}" && git ls-files -z -co --exclude-standard | tar --null -T - -cf - 2>/dev/null ) | tar -C "${ws}" -xf - \
+      && { [ ! -d "${root}/.git" ] || cp -R "${root}/.git" "${ws}/.git"; } \
+      || { echo "harness: could not copy the repository for the evaluation" >&2; rm -rf "${ws}"; exit 1; }
+  else
+    root="${PWD}"; cp -R "${root}/." "${ws}/" || { echo "harness: could not copy ${root}" >&2; rm -rf "${ws}"; exit 1; }
+  fi
   local prompt="Evaluate this repository against its intended purpose: ${purpose}
 
 Examine the implementation and available tests, results, and operational evidence. Explain what the evidence supports, what it contradicts, and what cannot be determined.
@@ -230,34 +239,26 @@ There is no required number of findings and no expectation that changes are need
 
 Give your overall assessment, supporting evidence, and material uncertainties. Recommend action only where the evidence warrants it. Do not modify the project.
 
-Repository root (your working directory): ${root}"
+Your working directory is a copy of the repository at ${root} (git-ignored files are not included)."
   [ -n "${evidence}" ] && prompt="${prompt}
-Locations of available tests, results and operational evidence:
+Locations of available tests, results and operational evidence (relative to the repository root):
 ${evidence}"
-  local args=(--model "${model}") help; help="$(agy --help 2>&1 </dev/null)"
-  printf '%s' "${help}" | grep -q -- '--mode' && printf '%s' "${help}" | grep -qw 'plan' && args+=(--mode plan)
-  local before=""; before="$(cd "${root}" && cmd_snapshot 2>/dev/null)" || before=""
-  local gtime="${HARNESS_GEMINI_TIMEOUT:-1200}"; case "${gtime}" in ''|*[!0-9]*|0) gtime=1200 ;; esac
+  local gtime="${HARNESS_GEMINI_TIMEOUT:-1800}"; case "${gtime}" in ''|*[!0-9]*|0) gtime=1800 ;; esac
   local out; out="$(mktemp)"
-  ( cd "${root}" && h_run_bounded "${gtime}" agy "${args[@]}" -p "${prompt}" </dev/null >"${out}" 2>"${out}.err" ); local rc=$?
-  if [ "${rc}" -ne 0 ] || [ ! -s "${out}" ]; then
-    echo "GEMINI-FAILED (${model}, exit ${rc}): $(tail -n 5 "${out}.err" 2>/dev/null | tr '\n' ' ')"
-    [ "${rc}" -eq 0 ] && echo "(agy exited 0 but printed nothing; a known agy print-mode issue when stdout is a pipe)"
-    echo "If the model was rejected, \`agy models\` lists the slugs this account accepts; pass one with --model."
+  ( cd "${ws}" && h_run_bounded "${gtime}" agy -p "${prompt}" --model "${model}" --output-format json --disable-slash-commands </dev/null >"${out}" 2>"${out}.err" ); local rc=$?
+  rm -rf "${ws}"
+  local status resp err
+  status="$(jq -r '.status // empty' "${out}" 2>/dev/null)"; resp="$(jq -r '.response // empty' "${out}" 2>/dev/null)"; err="$(jq -r '.error // empty' "${out}" 2>/dev/null)"
+  if [ "${rc}" -ne 0 ] || [ "${status}" != "SUCCESS" ] || [ -z "${resp}" ]; then
+    echo "GEMINI-FAILED (${model}, exit ${rc}, status ${status:-none}): $(printf '%s' "${err}" | head -n 4 | tr '\n' ' ') $(tail -n 3 "${out}.err" 2>/dev/null | tr '\n' ' ')"
     [ "${rc}" -eq 124 ] && echo "(timed out after ${gtime}s; raise HARNESS_GEMINI_TIMEOUT for very large repositories)"
+    echo "An unknown model slug fails here instead of falling back: \`agy models\` lists the slugs this account accepts."
     rm -f "${out}" "${out}.err"; exit 6
   fi
-  echo "=== Gemini evaluation — ${model} (read-only; text below is Gemini's, unedited) ==="
-  cat "${out}"
+  echo "=== Gemini evaluation — ${model} via Antigravity CLI (ran on a disposable copy; text below is Gemini's, unedited) ==="
+  printf '%s\n' "${resp}"
   echo "=== end of Gemini evaluation ==="
-  if [ -n "${before}" ]; then
-    local after; after="$(cd "${root}" && cmd_snapshot 2>/dev/null)" || after=""
-    if [ -n "${after}" ] && [ "${after}" != "${before}" ]; then
-      echo "WARNING: the working tree changed during the evaluation. Changed files:"
-      git -C "${root}" diff --stat "${before}" "${after}"
-      echo "Restore with: git -C '${root}' diff ${before} ${after}   (review, then revert as needed)"
-    fi
-  fi
+  grep -i -E 'denied|not allowed|permission' "${out}.err" 2>/dev/null | head -5 | awk '{print "agy notice: " $0}'
   rm -f "${out}" "${out}.err"
 }
 

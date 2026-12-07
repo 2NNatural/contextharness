@@ -524,20 +524,22 @@ done
 t0="$(date +%s)"; R="$(echo x | PATH="$STUB:$PATH" CODEX_STUB_SLEEP=1 HARNESS_FORCE_WATCHDOG=1 HARNESS_CODEX_TIMEOUT=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" codex-review review - 2>&1)"; rc=$?; el=$(( $(date +%s) - t0 ))
 [ "$rc" = 6 ] && printf '%s' "$R" | grep -q CODEX-FAILED && printf '%s' "$R" | grep -q 'timed out' && [ "$el" -lt 7 ] \
   && pass "T40h a hung codex call is stopped by the watchdog and reported as CODEX-FAILED (${el}s)" || fail "T40h rc=$rc ${el}s: $R"
-# T40p-u gemini-evaluate: manual-only skill, fixed prompt, read-only, output returned unedited.
-GS="$SANDBOX/t40gem"; GP="$SANDBOX/t40gproj"; mkdir -p "$GS" "$GP/sub"; git -C "$GP" init -q; echo a > "$GP/f.txt"
+# T40p-u gemini-evaluate: manual-only skill, fixed prompt, agy headless on a disposable copy, output returned unedited.
+GS="$SANDBOX/t40gem"; GP="$SANDBOX/t40gproj"; mkdir -p "$GS" "$GP/sub"; git -C "$GP" init -q
+echo a > "$GP/f.txt"; echo r > "$GP/sub/results.txt"; echo ign > "$GP/.gitignore"; echo secret > "$GP/ign"
+git -C "$GP" add f.txt .gitignore; git -C "$GP" -c user.email=t@t -c user.name=t commit -qm init
 cat > "$GS/agy" <<'STUBEOF'
 #!/usr/bin/env bash
-if [ "${1:-}" = "--help" ]; then echo "  --mode <mode>  agent mode: default | plan"; exit 0; fi
-pwd > "${GEM_STUB_LOG}.cwd"; m=""; p=""; am=""
-while [ $# -gt 0 ]; do case "$1" in --model) m="$2"; shift ;; -p) p="$2"; shift ;; --mode) am="$2"; shift ;; esac; shift; done
-printf '%s' "$p" > "${GEM_STUB_LOG}.prompt"; echo "model=$m approval=$am" > "$GEM_STUB_LOG"
+pwd > "${GEM_STUB_LOG}.cwd"; ls -A . sub > "${GEM_STUB_LOG}.ls" 2>&1; echo "$*" | grep -oE -- '--[a-z-]+' | tr '\n' ' ' > "${GEM_STUB_LOG}.flags"
+m=""; p=""; of=""
+while [ $# -gt 0 ]; do case "$1" in --model) m="$2"; shift ;; -p) p="$2"; shift ;; --output-format) of="$2"; shift ;; esac; shift; done
+printf '%s' "$p" > "${GEM_STUB_LOG}.prompt"; echo "model=$m format=$of" > "$GEM_STUB_LOG"
 [ -n "${GEM_STUB_WRITE:-}" ] && echo changed >> f.txt
-[ -n "${GEM_STUB_FAIL:-}" ] && { echo "auth error" >&2; exit 2; }
-echo "NEON ASSESSMENT: keep the current approach."
+if [ "$m" = "bogus" ]; then echo '{"status":"ERROR","response":"","error":"invalid model selection: model bogus is not recognized"}'; echo "error" >&2; exit 1; fi
+jq -cn '{status:"SUCCESS",response:"NEON ASSESSMENT: keep the current approach.\nLine \"two\"."}'
 STUBEOF
 chmod +x "$GS/agy"; export GEM_STUB_LOG="$SANDBOX/t40.gemlog"
-echo "Route work to the cheapest capable model." > "$SANDBOX/t40.purpose"; echo "tests/run-tests.sh — test suite" > "$SANDBOX/t40.evid"
+echo "Route work to the cheapest capable model." > "$SANDBOX/t40.purpose"; echo "sub/results.txt — results" > "$SANDBOX/t40.evid"
 R="$(cd "$GP/sub" && PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate "$SANDBOX/t40.purpose" "$SANDBOX/t40.evid" 2>&1)"
 exp_p="Evaluate this repository against its intended purpose: Route work to the cheapest capable model.
 
@@ -549,25 +551,28 @@ There is no required number of findings and no expectation that changes are need
 
 Give your overall assessment, supporting evidence, and material uncertainties. Recommend action only where the evidence warrants it. Do not modify the project."
 got_p="$(cat "$GEM_STUB_LOG.prompt")"
-[ "${got_p#"$exp_p"}" != "$got_p" ] && printf '%s' "$got_p" | grep -q 'tests/run-tests.sh — test suite' \
+[ "${got_p#"$exp_p"}" != "$got_p" ] && printf '%s' "$got_p" | grep -q 'sub/results.txt — results' \
   && pass "T40p gemini-evaluate sends the exact neutral prompt with the purpose filled in, plus the evidence locations" || fail "T40p prompt wrong: $got_p"
-grep -q 'model=gemini-4-neon approval=plan' "$GEM_STUB_LOG" && [ "$(cat "$GEM_STUB_LOG.cwd")" = "$(cd "$GP" && pwd -P)" ] \
-  && printf '%s' "$R" | grep -q '=== Gemini evaluation — gemini-4-neon' && printf '%s' "$R" | grep -q 'NEON ASSESSMENT: keep the current approach.' && ! printf '%s' "$R" | grep -q WARNING \
-  && pass "T40q default model gemini-4-neon, plan (read-only) mode, via agy, run from the repo root, output returned attributed and unedited" || fail "T40k: $R / $(cat "$GEM_STUB_LOG") / $(cat "$GEM_STUB_LOG.cwd")"
-R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model gemini-4-carbon - 2>&1)"
-grep -q 'model=gemini-4-carbon' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'gemini-4-carbon' \
-  && pass "T40r --model overrides the default Gemini model" || fail "T40l: $R"
+fl="$(cat "$GEM_STUB_LOG.flags")"; cwd="$(cat "$GEM_STUB_LOG.cwd")"
+grep -q 'model=gemini-4-neon-xhigh format=json' "$GEM_STUB_LOG" && printf '%s' "$fl" | grep -q -- '--disable-slash-commands' \
+  && ! printf '%s' "$fl" | grep -q -e '--mode ' -e '--dangerously' && [ "$cwd" != "$(cd "$GP" && pwd -P)" ] && [ ! -d "$cwd" ] \
+  && grep -qx results.txt "$GEM_STUB_LOG.ls" && grep -qx .git "$GEM_STUB_LOG.ls" && ! grep -qx ign "$GEM_STUB_LOG.ls" \
+  && printf '%s' "$R" | grep -q '=== Gemini evaluation — gemini-4-neon-xhigh via Antigravity CLI' && printf '%s' "$R" | grep -q 'NEON ASSESSMENT: keep the current approach.' && printf '%s' "$R" | grep -qF 'Line "two".' \
+  && pass "T40q default slug gemini-4-neon-xhigh, agy -p JSON headless, no plan mode or skip-permissions, run in a removed copy (tracked+untracked+.git, not ignored), response unedited and attributed" || fail "T40q: $R / $(cat "$GEM_STUB_LOG") / $fl / $cwd / $(tr '\n' ' ' < "$GEM_STUB_LOG.ls")"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model gemini-4-carbon-high - 2>&1)"
+grep -q 'model=gemini-4-carbon-high' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'gemini-4-carbon-high' \
+  && pass "T40r --model overrides the default Gemini slug" || fail "T40r: $R"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_WRITE=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
-printf '%s' "$R" | grep -q 'WARNING: the working tree changed' && printf '%s' "$R" | grep -q 'f.txt' \
-  && pass "T40s a Gemini run that modifies the project is reported, with the changed files" || fail "T40m: $R"
-R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_FAIL=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc=$?
+[ "$(cat "$GP/f.txt")" = a ] && [ -z "$(git -C "$GP" status --porcelain -- f.txt)" ] && printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
+  && pass "T40s an agy run that edits files changes only the disposable copy, never the project" || fail "T40s project modified: $(cat "$GP/f.txt")"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model bogus - 2>&1)"; rc=$?
 R2="$(cd "$GP" && echo purpose | PATH="/usr/bin:/bin" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
-[ "$rc" = 6 ] && printf '%s' "$R" | grep -q 'GEMINI-FAILED (gemini-4-neon, exit 2): auth error' && [ "$rc2" = 4 ] && printf '%s' "$R2" | grep -q GEMINI-UNAVAILABLE \
-  && pass "T40t a failed or missing Antigravity CLI is reported as such (no evaluation substituted)" || fail "T40t rc=$rc [$R] rc2=$rc2 [$R2]"
+[ "$rc" = 6 ] && printf '%s' "$R" | grep -q 'GEMINI-FAILED (bogus, exit 1, status ERROR): invalid model selection' && printf '%s' "$R" | grep -q 'agy models' && [ "$rc2" = 4 ] && printf '%s' "$R2" | grep -q GEMINI-UNAVAILABLE \
+  && pass "T40t an unknown slug or missing agy is reported as such (no evaluation substituted)" || fail "T40t rc=$rc [$R] rc2=$rc2 [$R2]"
 f="$REPO/skills/gemini-evaluate/SKILL.md"
 grep -qx 'disable-model-invocation: true' "$f" && grep -q 'unedited' "$f" && grep -q 'Then stop' "$f" \
   && ! grep -rn 'gemini-4-neon' "$REPO/core" "$REPO/skills" "$REPO/agents" "$REPO/scripts" >/dev/null 2>&1 \
-  && pass "T40u /gemini-evaluate is manual-only (model invocation disabled), relays unedited, stops; model ID lives only in config/gemini-model" || fail "T40u skill contract or model-ID drift"
+  && pass "T40u /gemini-evaluate is manual-only (model invocation disabled), relays unedited, stops; model slug lives only in config/gemini-model" || fail "T40u skill contract or model-slug drift"
 PYS="$SANDBOX/t40py"; mkdir -p "$PYS"; printf '#!/bin/sh\nexit 0\n' > "$PYS/python"; chmod +x "$PYS/python"
 R="$( PATH="$PYS"; . "$HK/harness-lib.sh"; h_python )"
 [ "$R" = python ] && pass "T40i h_python falls back to 'python' when python3 is absent" || fail "T40i h_python returned [$R]"

@@ -123,11 +123,14 @@ being trusted, is not run automatically, and only the operator can re-trust it.
 A second opinion from a different vendor, run only when you type `/gemini-evaluate [purpose] [--model <slug>]`.
 Claude never starts it on its own (the skill has model invocation disabled and is not in the always-loaded rules).
 Claude writes down the repository's intended purpose (yours, if you give one) and where its tests and results live,
-then runs a fixed, neutral evaluation prompt through the Antigravity CLI (`agy -p`) from the repository root, so
-Gemini reads the code and evidence itself. The answer comes back verbatim, labelled as Gemini's, and Claude stops:
-no rebuttal, no summary, no fixes until you ask. The default model is Gemini 4 Neon (`config/gemini-model`).
-The run is read-only: plan mode where `agy` offers it, and a before/after snapshot of the working tree that
-reports any file Gemini changed. Requires `agy` on PATH and signed in.
+then sends a fixed, neutral evaluation prompt through the Antigravity CLI in headless mode
+(`agy -p --model <slug> --output-format json --disable-slash-commands`). Gemini works in a disposable copy of the
+repository (tracked and untracked files plus `.git`; git-ignored files are left out), so it reads the code and
+evidence directly but cannot change your project: headless `agy` defaults to auto mode, which approves workspace
+edits, and `--mode plan` would turn the prompt into a planning request, so neither is relied on.
+The answer comes back verbatim, labelled as Gemini's, and Claude stops: no rebuttal, no summary, no fixes until you
+ask. The default slug is `gemini-4-neon-xhigh` (`config/gemini-model`; `agy models` lists the others, and an unknown
+slug fails instead of silently falling back). Requires `agy` on PATH and signed in, and `jq`.
 
 ## Model routing
 

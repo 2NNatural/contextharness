@@ -1,5 +1,6 @@
 # Gemini model used by `harness gemini-evaluate` (the manual /gemini-evaluate skill), run through
-# the Antigravity CLI (agy). Must be a slug `agy models` lists.
-# One model ID on the first non-comment line. Override per run with --model <id>.
-# This file is the ONLY place the default Gemini model ID lives.
-gemini-4-neon
+# the Antigravity CLI (agy). Must be a slug that `agy models` lists; Gemini 4 Neon slugs carry the
+# reasoning effort: gemini-4-neon-low | -medium | -high | -xhigh. An unknown slug fails loudly.
+# One slug on the first non-comment line. Override per run with --model <slug>.
+# This file is the ONLY place the default Gemini model slug lives.
+gemini-4-neon-xhigh
