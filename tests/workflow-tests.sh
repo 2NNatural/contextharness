@@ -43,7 +43,8 @@ ok=1; for h in context-meter destructive-guard journal stop-gate session-state; 
   && pass "T34c journal registered for failures too; stop-gate carries its timeout" || fail "T34c event wiring wrong"
 cp "$ST" "$SANDBOX/t34.before"; HOME="$H" bash "$REPO/install.sh" --recommended >/dev/null 2>&1
 cmp -s "$SANDBOX/t34.before" "$ST" && pass "T34d --recommended is idempotent" || fail "T34d settings changed on re-run"
-HOME="$H" bash "$H/.claude/scripts/harness" doctor >"$SANDBOX/t34.doc" 2>&1
+mkdir -p "$SANDBOX/docagy"; printf '#!/bin/sh\necho gemini-4-neon-high\n' > "$SANDBOX/docagy/agy"; chmod +x "$SANDBOX/docagy/agy"
+PATH="$SANDBOX/docagy:$PATH" HOME="$H" bash "$H/.claude/scripts/harness" doctor >"$SANDBOX/t34.doc" 2>&1
 grep -q 'hook stop-gate: installed and registered' "$SANDBOX/t34.doc" && grep -q "version $(cat "$REPO/VERSION")" "$SANDBOX/t34.doc" \
   && pass "T34e harness doctor reports version and live hooks" || fail "T34e doctor output wrong: $(head -3 "$SANDBOX/t34.doc")"
 HOME="$H" bash "$REPO/install.sh" --remove-workflow-hooks >/dev/null 2>&1
@@ -524,17 +525,20 @@ done
 t0="$(date +%s)"; R="$(echo x | PATH="$STUB:$PATH" CODEX_STUB_SLEEP=1 HARNESS_FORCE_WATCHDOG=1 HARNESS_CODEX_TIMEOUT=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" codex-review review - 2>&1)"; rc=$?; el=$(( $(date +%s) - t0 ))
 [ "$rc" = 6 ] && printf '%s' "$R" | grep -q CODEX-FAILED && printf '%s' "$R" | grep -q 'timed out' && [ "$el" -lt 7 ] \
   && pass "T40h a hung codex call is stopped by the watchdog and reported as CODEX-FAILED (${el}s)" || fail "T40h rc=$rc ${el}s: $R"
-# T40p-u gemini-evaluate: manual-only skill, fixed prompt, agy headless on a disposable copy, output returned unedited.
+# T40p-u gemini-evaluate: manual-only skill, fixed prompt, agy headless in the repo itself with per-run deny rules, output returned unedited.
 GS="$SANDBOX/t40gem"; GP="$SANDBOX/t40gproj"; mkdir -p "$GS" "$GP/sub"; git -C "$GP" init -q
 echo a > "$GP/f.txt"; echo r > "$GP/sub/results.txt"; echo ign > "$GP/.gitignore"; echo secret > "$GP/ign"
 git -C "$GP" add f.txt .gitignore; git -C "$GP" -c user.email=t@t -c user.name=t commit -qm init
 cat > "$GS/agy" <<'STUBEOF'
 #!/usr/bin/env bash
 pwd > "${GEM_STUB_LOG}.cwd"; ls -A . sub > "${GEM_STUB_LOG}.ls" 2>&1; echo "$*" | grep -oE -- '--[a-z-]+' | tr '\n' ' ' > "${GEM_STUB_LOG}.flags"
-m=""; p=""; of=""
-while [ $# -gt 0 ]; do case "$1" in --model) m="$2"; shift ;; -p) p="$2"; shift ;; --output-format) of="$2"; shift ;; esac; shift; done
+m=""; p=""; of=""; sf=""; ad=""
+while [ $# -gt 0 ]; do case "$1" in --model) m="$2"; shift ;; -p) p="$2"; shift ;; --output-format) of="$2"; shift ;; --settings) sf="$2"; shift ;; --add-dir) ad="$2"; shift ;; esac; shift; done
 printf '%s' "$p" > "${GEM_STUB_LOG}.prompt"; echo "model=$m format=$of" > "$GEM_STUB_LOG"
+rm -f "${GEM_STUB_LOG}.settings" "${GEM_STUB_LOG}.files" "${GEM_STUB_LOG}.git"
+[ -n "$sf" ] && cp "$sf" "${GEM_STUB_LOG}.settings"; [ -n "$ad" ] && { cp "$ad/files.txt" "${GEM_STUB_LOG}.files"; cp "$ad/git.txt" "${GEM_STUB_LOG}.git"; } 2>/dev/null
 [ -n "${GEM_STUB_WRITE:-}" ] && echo changed >> f.txt
+if [ -n "${GEM_STUB_EMPTY:-}" ]; then echo "permission denied: write_file(f.txt)" >&2; echo '{"status":"SUCCESS","response":""}'; exit 0; fi
 if [ "$m" = "bogus" ]; then echo '{"status":"ERROR","response":"","error":"invalid model selection: model bogus is not recognized"}'; echo "error" >&2; exit 1; fi
 jq -cn '{status:"SUCCESS",response:"NEON ASSESSMENT: keep the current approach.\nLine \"two\".",usage:{input_tokens:900,output_tokens:40,thinking_tokens:300,total_tokens:1240}}'
 STUBEOF
@@ -555,22 +559,27 @@ got_p="$(cat "$GEM_STUB_LOG.prompt")"
   && pass "T40p gemini-evaluate sends the exact neutral prompt with the purpose filled in, plus the evidence locations" || fail "T40p prompt wrong: $got_p"
 fl="$(cat "$GEM_STUB_LOG.flags")"; cwd="$(cat "$GEM_STUB_LOG.cwd")"
 grep -q 'model=gemini-4-neon-high format=json' "$GEM_STUB_LOG" && printf '%s' "$fl" | grep -q -- '--disable-slash-commands' \
-  && ! printf '%s' "$fl" | grep -q -e '--mode ' -e '--dangerously' && [ "$cwd" != "$(cd "$GP" && pwd -P)" ] && [ ! -d "$cwd" ] \
-  && grep -qx results.txt "$GEM_STUB_LOG.ls" && grep -qx .git "$GEM_STUB_LOG.ls" && ! grep -qx ign "$GEM_STUB_LOG.ls" \
+  && ! printf '%s' "$fl" | grep -q -e '--mode ' -e '--dangerously' && [ "$cwd" = "$(cd "$GP" && pwd)" ] && [ -d "$cwd" ] \
+  && grep -qx results.txt "$GEM_STUB_LOG.ls" && grep -qx .git "$GEM_STUB_LOG.ls" \
   && rf="$GP/$(printf '%s' "$R" | sed -n 's/^GEMINI-OK: evaluate by gemini-4-neon-high, 2 lines, saved to //; s/ (tokens: .*//p')" && [ -f "$rf" ] && case "$rf" in "$GP/.claude/harness/gemini/"*-evaluate.md) true ;; *) false ;; esac \
   && grep -qx 'NEON ASSESSMENT: keep the current approach.' "$rf" && grep -qxF 'Line "two".' "$rf" && grep -q '^# Gemini evaluate — gemini-4-neon-high' "$rf" && grep -qF "$exp_p" "$rf" \
   && ! printf '%s' "$R" | grep -q 'NEON ASSESSMENT' && printf '%s' "$R" | grep -q '(tokens: 900 in, 300 thinking, 40 out (1240 total))' && grep -q 'tokens: 900 in, 300 thinking' "$rf" \
-  && pass "T40q default slug gemini-4-neon-high, agy -p JSON headless, no plan mode or skip-permissions, run in a removed copy (tracked+untracked+.git, not ignored); response saved unedited and attributed to a report file, never printed" || fail "T40q: $R / $(cat "$GEM_STUB_LOG") / $fl / $cwd / $(tr '\n' ' ' < "$GEM_STUB_LOG.ls")"
+  && pass "T40q default slug gemini-4-neon-high, agy -p JSON headless, no plan mode or skip-permissions, run in the repo itself (no copy); response saved unedited and attributed to a report file, never printed" || fail "T40q: $R / $(cat "$GEM_STUB_LOG") / $fl / $cwd / $(tr '\n' ' ' < "$GEM_STUB_LOG.ls")"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model gemini-4-carbon-high - 2>&1)"
 grep -q 'model=gemini-4-carbon-high' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'GEMINI-OK: evaluate by gemini-4-carbon-high' \
-  && [ -n "$(ls "$GP/.claude/harness/gemini/")" ] && ! grep -q '\.claude' "$GEM_STUB_LOG.ls" && ! grep -q -- '-evaluate.md' "$GEM_STUB_LOG.ls" \
+  && [ -n "$(ls "$GP/.claude/harness/gemini/")" ] \
   && [ -z "$(git -C "$GP" status --porcelain -- .claude)" ] \
-  && pass "T40r --model overrides the default Gemini slug; earlier Gemini reports are not in Gemini's copy and are git-ignored (never committed)" || fail "T40r: $R"
+  && pass "T40r --model overrides the default Gemini slug; earlier Gemini reports are git-ignored (never committed)" || fail "T40r: $R"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_WRITE=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
-[ "$(cat "$GP/f.txt")" = a ] && [ -z "$(git -C "$GP" status --porcelain -- f.txt)" ] && printf '%s' "$R" | grep -q 'GEMINI-OK' \
-  && pass "T40s an agy run that edits files changes only the disposable copy, never the project" || fail "T40s project modified: $(cat "$GP/f.txt")"
+printf '%s' "$R" | grep -q 'GEMINI-OK' && printf '%s' "$R" | grep -q 'GEMINI-WARNING: files in .* changed while Gemini was running' \
+  && pass "T40s an agy run that modifies a tracked file triggers GEMINI-WARNING (git status differs after the run)" || fail "T40s no warning: $R"
+git -C "$GP" checkout -q -- f.txt
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
+printf '%s' "$R" | grep -q 'GEMINI-OK' && ! printf '%s' "$R" | grep -q 'GEMINI-WARNING' \
+  && pass "T40s2 no GEMINI-WARNING when nothing changed" || fail "T40s2: $R"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model bogus - 2>&1)"; rc=$?
-R2="$(cd "$GP" && echo purpose | PATH="/usr/bin:/bin" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
+JQD="$SANDBOX/t40jq"; mkdir -p "$JQD"; ln -sf "$(command -v jq)" "$JQD/jq" 2>/dev/null || cp "$(command -v jq)" "$JQD/jq"
+R2="$(cd "$GP" && echo purpose | PATH="$JQD:/usr/bin:/bin" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
 [ "$rc" = 6 ] && printf '%s' "$R" | grep -q 'GEMINI-FAILED (bogus, exit 1, status ERROR): invalid model selection' && printf '%s' "$R" | grep -q 'agy models' && [ "$rc2" = 4 ] && printf '%s' "$R2" | grep -q GEMINI-UNAVAILABLE \
   && pass "T40t an unknown slug or missing agy is reported as such (no evaluation substituted)" || fail "T40t rc=$rc [$R] rc2=$rc2 [$R2]"
 printf 'the retry logic in sub/' > "$SANDBOX/t40.q"; echo "sub/results.txt — latest run" > "$SANDBOX/t40.ctx"
@@ -594,6 +603,80 @@ R="$(cd "$NR" && echo 'a general question' | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR=
 R2="$(cd "$NR" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
 printf '%s' "$R" | grep -q "GEMINI-OK: ask by gemini-4-neon-high, 2 lines, saved to $CFG/harness/gemini/" && ! grep -q stray "$GEM_STUB_LOG.ls" && grep -q 'No repository is attached' "$GEM_STUB_LOG.prompt" && [ "$rc2" = 1 ] \
   && pass "T40w outside a repo, gemini-ask runs in an empty directory (nothing copied, report under the harness dir) and gemini-evaluate refuses" || fail "T40w: $R / $(cat "$GEM_STUB_LOG.ls") / rc2=$rc2 $R2"
+gpm() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+DENYD="$SANDBOX/t40secret"; mkdir -p "$DENYD" "$CFG/harness" "$GP/logs" "$GP/.claude/harness"; printf '# comment\npath:%s\n' "$(gpm "$DENYD")" > "$CFG/harness/gemini-deny.local"
+printf 'proj-secret.txt\n' > "$GP/.claude/harness/gemini-deny"
+printf '.env\nlogs/\n' >> "$GP/.gitignore"; echo s > "$GP/.env"; echo e > "$GP/.env.example"; echo l > "$GP/logs/x.log"; echo p > "$GP/k.pem"; echo q > "$GP/proj-secret.txt"
+git -C "$GP" add k.pem; git -C "$GP" -c user.email=t@t -c user.name=t commit -qm pem
+GPN="$(gpm "$GP")"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
+fl="$(cat "$GEM_STUB_LOG.flags")"; sj="$GEM_STUB_LOG.settings"
+dn() { jq -e --arg p "$1" '.permissions.deny | index($p) != null' "$sj" >/dev/null; }
+printf '%s' "$fl" | grep -q -- '--settings' && printf '%s' "$fl" | grep -q -- '--add-dir' && [ -s "$sj" ] && jq -e . "$sj" >/dev/null \
+  && jq -e '.permissions.allow | index("command(*)") != null and index("command(regex:(?s).*)") != null' "$sj" >/dev/null \
+  && jq -e '.permissions.deny | index("command(*)") == null and index("command(regex:(?s).*)") == null' "$sj" >/dev/null \
+  && dn "write_file(*)" && dn "mcp(*)" \
+  && [ "$(jq -r '[.permissions.deny[] | select(startswith("command(regex:"))] | length' "$sj")" = 4 ] \
+  && jq -e '[.permissions.deny[] | select(startswith("command(regex:"))] | (.[0] | test("sudo") and test("curl") and test("ssh")) and (.[1] | test("git") and test("push") and test("commit")) and (.[2] | test("pem") and test("env")) and (.[3] | test("delete") and test("xargs"))' "$sj" >/dev/null \
+  && dn "read_file($GPN/.claude/harness/gemini)" && dn "read_file($(gpm "$HOME")/.ssh)" \
+  && pass "T40y agy gets --settings and --add-dir; command(*) is allowed and not denied; write_file(*), mcp(*), the four command regex denies, old reports and ~/.ssh are denied" || fail "T40y flags=[$fl] settings=$(cat "$sj" 2>/dev/null | head -c 900)"
+dn "read_file($GPN/.env)" && dn "read_file($GPN/k.pem)" && dn "read_file($GPN/proj-secret.txt)" && dn "read_file($(gpm "$DENYD"))" \
+  && ! dn "read_file($GPN/.env.example)" && ! dn "read_file($GPN/logs/x.log)" && ! dn "read_file($GPN/ign)" \
+  && pass "T40ae blacklist: an ignored .env, a tracked *.pem, a project gemini-deny pattern and a path: line in gemini-deny.local are denied; .env.example and git-ignored logs and ign stay readable" || fail "T40ae deny=$(jq -c '.permissions.deny' "$sj" | head -c 900)"
+fx="$GEM_STUB_LOG.files"
+echo u > "$GP/untracked.txt"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
+grep -qx f.txt "$fx" && grep -qx sub/results.txt "$fx" && grep -qx untracked.txt "$fx" && ! grep -qx ign "$fx" && ! grep -q 'harness/gemini/' "$fx" \
+  && grep -q '^Branch:' "$GEM_STUB_LOG.git" && printf '%s' "$(cat "$GEM_STUB_LOG.prompt")" | grep -q 'files.txt' \
+  && pass "T40z files.txt lists tracked and untracked non-ignored files, not ignored files or Gemini reports; git.txt has the branch" || fail "T40z files: $(tr '\n' ' ' < "$fx")"
+rm -f "$GP/untracked.txt"
+cwd="$(cat "$GEM_STUB_LOG.cwd")"
+[ "$cwd" = "$(cd "$GP" && pwd)" ] && printf '%s' "$fl" | grep -q -- '--add-dir' && [ ! -e "$GP/.git/gemini-copy" ] \
+  && pass "T40aa agy runs with its working directory in the repository itself; no copy is made" || fail "T40aa cwd=$cwd"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_EMPTY=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc=$?
+[ "$rc" = 6 ] && printf '%s' "$R" | grep -q 'agy finished without an answer' && printf '%s' "$R" | grep -q 'agy notice: .*permission denied: write_file' \
+  && pass "T40ab SUCCESS with an empty response: 'finished without an answer', agy's denial notice shown, exit 6" || fail "T40ab rc=$rc $R"
+# the blacklist fixtures (.env, k.pem, ...) stay in the throwaway project; later tests do not depend on them
+# doctor: agy checks (stub agy; a real agy would use the network)
+DS="$SANDBOX/t40doc"; mkdir -p "$DS/bin" "$DS/cfg/harness"; printf 'doc-slug\n' > "$DS/cfg/harness/gemini-model"
+cat > "$DS/bin/agy" <<'STUBEOF'
+#!/bin/sh
+case "$1" in
+  --version) echo "agy 9.9.9" ;;
+  models) case "${DOC_AGY:-ok}" in
+      ok) printf 'other-slug  Other\ndoc-slug  Doc model\n' ;;
+      signin) echo "Please sign in" ; exit 1 ;;
+      noslug) printf 'other-slug  Other\n' ;;
+    esac ;;
+esac
+STUBEOF
+chmod +x "$DS/bin/agy"
+doc() { PATH="$DS/bin:$PATH" DOC_AGY="$1" CLAUDE_CONFIG_DIR="$DS/cfg" bash "$CLI" doctor 2>&1; }
+d_ok="$(doc ok)"; d_si="$(doc signin)"; d_ns="$(doc noslug)"
+printf '%s' "$d_ok" | grep -q 'ok    Gemini: agy agy 9.9.9, signed in, model doc-slug available' && ! printf '%s' "$d_ok" | grep -q 'WARN  Gemini' \
+  && printf '%s' "$d_si" | grep -q 'WARN  Gemini: agy is installed but not signed in' \
+  && printf '%s' "$d_ns" | grep -q 'WARN  Gemini: model doc-slug is not in `agy models`' \
+  && pass "T40ac doctor: agy listing the slug is ok; 'Please sign in' is a warning; a slug not listed is a warning" || fail "T40ac doctor: [$d_ok] [$d_si] [$d_ns]"
+NOAGY="$SANDBOX/t40noagy"; mkdir -p "$NOAGY"; for t in bash env jq git cat grep sed awk head tail tr cut wc date mktemp dirname basename sort uniq; do p="$(command -v $t 2>/dev/null)" && ln -sf "$p" "$NOAGY/$t" 2>/dev/null; done
+d_no="$(PATH="$NOAGY:/usr/bin:/bin" CLAUDE_CONFIG_DIR="$DS/cfg" bash "$CLI" doctor 2>&1)"
+if PATH="$NOAGY:/usr/bin:/bin" command -v agy >/dev/null 2>&1; then pass "T40ad (skipped: agy lives in a system directory, cannot hide it)"
+else printf '%s' "$d_no" | grep -q 'off   Gemini second opinion.*winget install Google.AntigravityCLI' && ! printf '%s' "$d_no" | grep -q 'WARN  Gemini' \
+  && pass "T40ad doctor without agy: an 'off' line with the install hint and no Gemini warning" || fail "T40ad doctor no agy: $d_no"; fi
+IH="$SANDBOX/t40inst"; mkdir -p "$IH"
+if PATH="/usr/bin:/bin" command -v agy >/dev/null 2>&1; then pass "T40af (skipped: agy lives in a system directory)"
+else
+  R="$(HOME="$IH" PATH="/usr/bin:/bin" HARNESS_NO_AGY_INSTALL=1 bash "$REPO/install.sh" --recommended 2>&1)"; rc=$?
+  [ "$rc" = 0 ] && printf '%s' "$R" | grep -q 'Antigravity CLI (agy) is not installed' && printf '%s' "$R" | grep -q -- '--with-gemini' && ! printf '%s' "$R" | grep -q 'Installing the Antigravity' \
+    && pass "T40af installer with HARNESS_NO_AGY_INSTALL=1 and no agy prints the hint, installs nothing, exits 0" || fail "T40af rc=$rc $(printf '%s' "$R" | tail -n 6)"
+  # A failing agy install (stubbed: no network, nothing installed) must not abort the installer.
+  FS="$SANDBOX/t40failstubs"; mkdir -p "$FS" "$SANDBOX/t40inst2"
+  for s in winget curl powershell; do printf '#!/usr/bin/env bash\nexit 1\n' > "$FS/$s"; chmod +x "$FS/$s"; done
+  R="$(env -u HARNESS_NO_AGY_INSTALL HOME="$SANDBOX/t40inst2" PATH="$FS:/usr/bin:/bin" bash "$REPO/install.sh" --with-gemini 2>&1)"; rc=$?
+  [ "$rc" = 0 ] && printf '%s' "$R" | grep -q 'Installing the Antigravity' && printf '%s' "$R" | grep -q 'Could not install the Antigravity CLI automatically' \
+    && pass "T40ah a failed agy install is reported and the installer still exits 0" || fail "T40ah rc=$rc $(printf '%s' "$R" | tail -n 4)"
+fi
+grep -q -- '--with-gemini' "$REPO/install.sh" && grep -q -- '--with-gemini' "$REPO/README.md" && bash "$REPO/install.sh" --help 2>&1 | grep -q -- '--with-gemini' \
+  && pass "T40ag --with-gemini is in install.sh usage and the README flag table" || fail "T40ag --with-gemini undocumented"
 f="$REPO/skills/gemini-ask/SKILL.md"
 grep -qx 'disable-model-invocation: true' "$f" && grep -q 'Do not reproduce, paraphrase or summarise it' "$f" && grep -q 'Equal standing' "$f" && grep -q 'Keep disagreements visible' "$f" && grep -q 'Then stop' "$f" \
   && pass "T40x /gemini-ask is manual-only, leaves Gemini's reply in its file (not repeated), then engages as a peer with disagreements kept visible, and stops" || fail "T40x gemini-ask skill contract"

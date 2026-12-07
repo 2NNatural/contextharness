@@ -10,6 +10,8 @@ SANDBOX="$(mktemp -d 2>/dev/null)" || SANDBOX=""
 case "$SANDBOX" in /?*) ;; *) echo "FATAL: cannot create a sandbox directory (mktemp -d failed; is TMPDIR writable?); no test was run" >&2; exit 2 ;; esac
 [ -d "$SANDBOX" ] && [ -w "$SANDBOX" ] || { echo "FATAL: sandbox $SANDBOX is not a writable directory; no test was run" >&2; exit 2; }
 trap 'rm -rf "${SANDBOX:?}"' EXIT
+# No test may install software or use the network: the installer skips installing agy.
+export HARNESS_NO_AGY_INSTALL=1
 # Skip install.sh's live tier probe for the whole suite: it shells out to the
 # real `claude` CLI (up to 25s) on every run without --top-model, ~21 times.
 # The T16 and T20 tests explicitly unset it so they still exercise the real fallback path.
@@ -375,14 +377,16 @@ if jq_available; then
     && ! grep -q 'destructive-guard.sh' "$H/.claude/settings.json" \
     && grep -q 'context-meter.sh' "$H/.claude/settings.json" \
     && pass "T31e remove: guard gone, context-meter registration intact" || fail "T31e remove wrong"
+  # doctor must not call a real agy (network): a stub that lists the default slug stands in.
+  mkdir -p "$SANDBOX/docagy"; printf '#!/bin/sh\necho gemini-4-neon-high\n' > "$SANDBOX/docagy/agy"; chmod +x "$SANDBOX/docagy/agy"
   # Upgrade: an older Bash-only registration makes doctor warn and is replaced (not
   # duplicated) by a plain ./install.sh.
   H="$SANDBOX/t31f"; mkdir -p "$H"; HOME="$H" bash "$REPO/install.sh" --top-model opus --with-destructive-guard >/dev/null 2>&1
   ST="$H/.claude/settings.json"
   jq '.hooks.PreToolUse |= map(if any(.hooks[]?; .command|contains("destructive-guard")) then .matcher="Bash" else . end)' "$ST" > "$ST.t" && mv "$ST.t" "$ST"
-  d1="$(HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
+  d1="$(PATH="$SANDBOX/docagy:$PATH" HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
   HOME="$H" bash "$REPO/install.sh" --top-model opus >/dev/null 2>&1
-  d2="$(HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
+  d2="$(PATH="$SANDBOX/docagy:$PATH" HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
   n="$(jq '[.hooks.PreToolUse[]|select(any(.hooks[]?; .command|contains("destructive-guard.sh")))]|length' "$ST")"
   m="$(jq -r '[.hooks.PreToolUse[]|select(any(.hooks[]?; .command|contains("destructive-guard.sh")))|.matcher]|.[0]' "$ST")"
   printf '%s' "$d1" | grep -q 'destructive-guard: registered for Bash only' && [ "$n" = 1 ] && [ "$m" = "Bash|PowerShell" ] \
@@ -394,9 +398,9 @@ if jq_available; then
   ST="$H/.claude/settings.json"
   g1="$(jq -c '[.hooks.PreToolUse[]?.hooks[]?|select(.command|contains("destructive-guard.sh"))|{o:.onFailure,t:.timeout}]' "$ST")"
   jq '.hooks.PreToolUse |= map(.hooks |= map(if (.command|contains("destructive-guard")) then del(.onFailure, .timeout) else . end))' "$ST" > "$ST.t" && mv "$ST.t" "$ST"
-  d1="$(HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
+  d1="$(PATH="$SANDBOX/docagy:$PATH" HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
   HOME="$H" bash "$REPO/install.sh" --top-model opus >/dev/null 2>&1
-  d2="$(HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
+  d2="$(PATH="$SANDBOX/docagy:$PATH" HOME="$H" bash "$H/.claude/scripts/harness" doctor 2>&1)"
   g2="$(jq -c '[.hooks.PreToolUse[]?.hooks[]?|select(.command|contains("destructive-guard.sh"))|{o:.onFailure,t:.timeout}]' "$ST")"
   [ "$g1" = '[{"o":"block","t":60}]' ] && [ "$g2" = '[{"o":"block","t":60}]' ] \
     && printf '%s' "$d1" | grep -q 'onFailure' && ! printf '%s' "$d2" | grep -q 'onFailure' \

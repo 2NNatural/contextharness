@@ -15,7 +15,7 @@ Arguments: `$ARGUMENTS`
 State the subject as the operator put it. If you need to phrase it, phrase it as something to assess ("the retry logic in X", "proposal A versus keeping B"), never as a request for changes or improvements, and never in a way that signals which answer you expect. If the subject is a proposal (yours or the operator's), name it as the proposal under consideration next to the current state, without advocating for either.
 
 ## 2. Context
-Write only what Gemini needs to find and understand the subject: the relevant files, tests, results or logs (paths relative to the repository root), the constraints that apply, and the options already on the table. Facts and locations only. Leave out your own view, your reasoning and any conclusions, so Gemini's assessment is independent of yours. Git-ignored files are not in Gemini's copy: if one matters, say so to the operator in one line first.
+Write only what Gemini needs to find and understand the subject: the relevant files, tests, results or logs (paths relative to the repository root), the constraints that apply, and the options already on the table. Facts and locations only. Leave out your own view, your reasoning and any conclusions, so Gemini's assessment is independent of yours. Gemini can read git-ignored logs and results and may run the project's existing tests and read-only scripts, but it cannot read blacklisted files (`.env`, key files; the operator adds more in `~/.claude/harness/gemini-deny.local` or `<repo>/.claude/harness/gemini-deny`, or `path:<absolute>` for a place outside the repo): if one matters, say so to the operator in one line first.
 
 ## 3. Run
 Write the question to `<scratch>/question.txt` and the context to `<scratch>/context.txt` (a scratch directory outside the repo), then from the repository root run, once:
@@ -24,7 +24,7 @@ Write the question to `<scratch>/question.txt` and the context to `<scratch>/con
 ~/.claude/scripts/harness gemini-ask [--model <slug>] <scratch>/question.txt <scratch>/context.txt
 ```
 
-The script wraps the question in a fixed neutral prompt (do not alter or extend it) and runs it headless through the Antigravity CLI (`agy -p`) in a disposable copy of the repository, so Gemini reads the evidence directly but cannot change the project. GEMINI-UNAVAILABLE / GEMINI-FAILED: report the line as-is and stop; do not answer in Gemini's place.
+The script wraps the question in a fixed neutral prompt (do not alter or extend it) and runs it headless through the Antigravity CLI (`agy -p`) in the repository with writes, MCP, destructive commands and blacklisted files denied, so Gemini reads the evidence directly and may run existing tests but must not change the project. GEMINI-UNAVAILABLE / GEMINI-FAILED: report the line as-is and stop; do not answer in Gemini's place.
 
 ## 4. Return
 Gemini's response is saved, unedited, to the report file named on the `GEMINI-OK` line. The operator reads it there.

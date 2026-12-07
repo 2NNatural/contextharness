@@ -203,10 +203,19 @@ cmd_gemini() {
   # harness gemini-ask      [--model <slug>] <question-file | -> [context-file]
   # Manual only (/gemini-evaluate, /gemini-ask). Sends a fixed neutral prompt to a Gemini model
   # through the Antigravity CLI in headless mode (`agy -p`) and prints its answer unedited.
-  # Read-only by construction: agy runs in a disposable copy of the repository (tracked and
-  # untracked non-ignored files plus .git, minus earlier Gemini reports), because headless agy
-  # defaults to auto mode, which approves workspace edits, and --mode plan would rewrite the prompt
-  # as a planning request. Outside a git repository, /gemini-ask runs in an empty directory.
+  # agy runs in the repository itself (no copy, no sandbox), with per-run permission rules passed
+  # by --settings (never saved to agy's own settings.json). Allowed: shell commands, so Gemini can
+  # run the project's tests and scripts and search the tree. Denied: every file write through
+  # agy's edit tool, every MCP tool, destructive commands (delete, git commands that change the
+  # repository, sudo, downloads, remote connections), and reading blacklisted files: the patterns
+  # in gemini-deny (shipped defaults such as .env and key files), gemini-deny.local (operator) and
+  # <repo>/.claude/harness/gemini-deny (project), credential folders under the home directory and
+  # earlier Gemini reports. Git-ignored logs and results stay readable. Deny rules win over allow
+  # rules and every agy mode; a denied call returns an error to the model and the run goes on.
+  # Limits: this is not a sandbox. The command rules match command text, so a script can still do
+  # what its text does not show, and Gemini can read any non-blacklisted file the user can read.
+  # The file list and recent git history are also handed over in a temporary folder (--add-dir).
+  # Outside a git repository, /gemini-ask runs in an empty directory.
   # The response goes to a report file, not stdout, so it never passes through Claude's
   # context unless Claude reads it on purpose (/gemini-ask). Never
   # --dangerously-skip-permissions. Slugs: `agy models` (an unknown slug fails, never falls back).
@@ -231,15 +240,64 @@ cmd_gemini() {
   local extra=""; [ -n "${ef}" ] && { extra="$(cat "${ef}")" || exit 1; }
   local root; root="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null)" || root=""
   [ -n "${root}" ] || [ "${kind}" = ask ] || { echo "harness: gemini-evaluate needs a git repository (not inside one: ${PWD})" >&2; exit 1; }
-  local ws; ws="$(mktemp -d)" || exit 1
+  gp() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+  local tmp; tmp="$(mktemp -d)" || exit 1
+  local ctx="${tmp}/context"; mkdir -p "${ctx}" "${tmp}/empty" || exit 1
+  local ws="${tmp}/empty" nroot="" before=""
+  local home; home="$(gp "${HOME}")"; home="${home%/}"
+  # Blacklist sources: gitignore-style patterns matched inside the repository; a line
+  # `path:<absolute path>` blocks a file or folder anywhere (~/ is the home directory).
+  local dflt="${H_DIR}/gemini-deny"; [ -f "${dflt}" ] || dflt="${SELF_DIR}/../config/gemini-deny"
+  { cat "${dflt}" 2>/dev/null; echo; cat "${H_DIR}/gemini-deny.local" 2>/dev/null; echo
+    [ -n "${root}" ] && cat "${root}/.claude/harness/gemini-deny" 2>/dev/null; echo; } | tr -d '\r' > "${tmp}/deny.all"
+  grep -v '^path:' "${tmp}/deny.all" > "${tmp}/deny.pats"
+  # Paths Gemini may not read, one per line (absolute, forward slashes).
+  { for d in .ssh .aws .gnupg .azure .kube .docker .config/gcloud .config/gh .netrc .git-credentials .npmrc .pypirc .claude .codex .gemini; do
+      printf '%s\n' "${home}/${d}"; done
+    sed -n 's/^path:[[:space:]]*//p' "${tmp}/deny.all" | tr '\\' '/' | awk -v h="${home}" '{ if (index($0, "~/") == 1) $0 = h substr($0, 2); sub(/\/+$/, ""); print }'
+  } > "${tmp}/deny.raw"
   if [ -n "${root}" ]; then
-    ( cd "${root}" && git ls-files -z -co --exclude-standard -- . ':(exclude).claude/harness/gemini' | tar --null -T - -cf - 2>/dev/null ) | tar -C "${ws}" -xf - \
-      && { [ ! -d "${root}/.git" ] || cp -R "${root}/.git" "${ws}/.git"; } \
-      || { echo "harness: could not copy the repository for Gemini" >&2; rm -rf "${ws}"; exit 1; }
+    ws="${root}"; nroot="$(gp "${root}")"; nroot="${nroot%/}"
+    printf '%s\n' "${nroot}/.claude/harness/gemini" >> "${tmp}/deny.raw"
+    { git -C "${root}" ls-files -ci --exclude-from="$(gp "${tmp}/deny.pats")" 2>/dev/null
+      git -C "${root}" ls-files -oi --exclude-from="$(gp "${tmp}/deny.pats")" 2>/dev/null
+    } | awk -v r="${nroot}" '{ sub(/\/+$/, ""); print r "/" $0 }' >> "${tmp}/deny.raw"
+    git -C "${root}" ls-files -co --exclude-standard -- . ':(exclude).claude/harness/gemini' > "${ctx}/files.txt" 2>/dev/null
+    { echo "Branch: $(git -C "${root}" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+      echo; echo "Uncommitted changes (git status --short):"; git -C "${root}" status --short 2>/dev/null | head -200
+      echo; echo "Recent commits (git log, newest first):"; git -C "${root}" log -n 40 --date=short --format='%h %ad %s' 2>/dev/null
+    } > "${ctx}/git.txt"
+    before="$(git -C "${root}" status --porcelain 2>/dev/null | cksum)"
   fi
+  # A deny path that contains the repository (or the context folder) would block the run itself;
+  # a path with parentheses cannot be written as a rule. Both are left out, and counted.
+  local nctx; nctx="$(gp "${ctx}")"
+  awk -v root="${nroot}" -v ctx="${nctx}" '
+    function inside(a, b) { return a == b || index(a, b "/") == 1 }
+    length($0) == 0 || seen[$0]++ { next }
+    index($0, "(") || index($0, ")") { skipped++; next }
+    (root != "" && inside(root, $0)) || inside(ctx, $0) { next }
+    { print }
+    END { if (skipped) print skipped > "/dev/stderr" }' "${tmp}/deny.raw" > "${tmp}/deny.txt" 2> "${tmp}/deny.skipped"
+  # Command deny rules are regexes over the whole command line (case-insensitive, any position).
+  # d1: a destructive, download or remote program in command position (start, or after ; & | ( { `),
+  #     so a file or argument that merely contains the word is not refused. d4: delete through find/xargs.
+  # d2: git subcommands that change the repository, also behind -C/-c/--options; listing forms
+  #     (git branch, git tag -l, git remote -v, git stash list, git config --get) stay allowed.
+  # d3: commands that name a credential file (.env but not .env.example).
+  local d1='(?is)(^|.*[;&|(){`\n])\s*(\S*[/\\])?(sudo|doas|rm|rmdir|unlink|shred|truncate|dd|mkfs(\.\w+)?|del|erase|rd|ri|Remove-Item|Clear-Content|Clear-RecycleBin|Format-Volume|curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|ssh|scp|sftp|rsync|nc|ncat)(\.exe)?(\s.*|$)'
+  local d4='(?is).*(\s-delete\b|-exec(dir)?\s+(\S*/)?rm\b|\bxargs\s+(\S+\s+)*rm\b).*'
+  local d2='(?is).*\bgit(\.exe)?(\s+(-[cC]\s+\S+|--?[\w-]+(=\S+)?))*\s+(push|pull|commit|reset|clean|checkout|switch|restore|rebase|merge|rm|mv|add|apply|am|cherry-pick|revert|gc|filter-branch|worktree\s+(add|remove|move|prune)|submodule\s+(add|update|init|deinit|sync|foreach|set-\w+)|stash(\s+(push|pop|drop|clear|apply|save|branch|create|store)\b|\s*($|[;&|]))|branch\s+(-[dDmMcCf]\b|--(delete|move|copy|force)\b)|remote\s+(add|remove|rm|rename|set-\w+|prune|update)|tag\s+(-[adfsm]\b|--delete\b|[^-\s;|&]\S*)|config(\s+--(global|system|local|worktree))*\s+(--(add|unset|unset-all|replace-all|edit|rename-section|remove-section)\b|-e\b|[^-\s]\S*\s+[^\s;|&]\S*))(\s.*|[;&|)].*|$)'
+  local d3='(?is).*(\.env($|[\s"\x27;|&)<>])|\.env\.(local|prod\w*|dev\w*|stag\w*|test)\b|\.pem\b|id_rsa|id_ed25519|\.git-credentials|\.netrc).*'
+  jq -Rn --arg d1 "${d1}" --arg d2 "${d2}" --arg d3 "${d3}" --arg d4 "${d4}" '[inputs | select(length > 0)] as $p
+    | {permissions: {allow: ["command(*)", "command(regex:(?s).*)"],
+        deny: (["write_file(*)", "mcp(*)", "command(regex:\($d1))", "command(regex:\($d2))", "command(regex:\($d3))", "command(regex:\($d4))"] + ($p | map("read_file(\(.))")))}}' \
+    < "${tmp}/deny.txt" > "${tmp}/settings.json" || { echo "harness: could not build the read-only rules for agy" >&2; rm -rf "${tmp}"; exit 1; }
   local prompt where
-  if [ -n "${root}" ]; then where="Your working directory is a copy of the repository at ${root} (git-ignored files are not included)."
-  else where="No repository is attached; your working directory is empty."; fi
+  local rules="You may run the project's existing tests and scripts, and read-only commands (listing, searching, git log, git diff), to gather evidence. Do not modify the project and do not install anything. These are refused: file edits, deleting files, git commands that change the repository, sudo, downloads and remote connections, and reading files that hold credentials (.env, key files and similar). If something you need is refused, say what was refused instead of working around it."
+  if [ -n "${root}" ]; then where="Your working directory is the repository at ${nroot}. ${rules}
+For orientation, ${nctx}/files.txt lists the repository's files (one path per line, relative to the repository root; git-ignored files such as logs are readable but not listed), and ${nctx}/git.txt holds the branch, uncommitted changes and recent commits."
+  else where="No repository is attached; your working directory is empty. ${rules}"; fi
   if [ "${kind}" = evaluate ]; then
     prompt="Evaluate this repository against its intended purpose: ${main}
 
@@ -273,15 +331,33 @@ ${extra}"
   fi
   local gtime="${HARNESS_GEMINI_TIMEOUT:-1800}"; case "${gtime}" in ''|*[!0-9]*|0) gtime=1800 ;; esac
   local out; out="$(mktemp)"
-  ( cd "${ws}" && h_run_bounded "${gtime}" agy -p "${prompt}" --model "${model}" --output-format json --disable-slash-commands </dev/null >"${out}" 2>"${out}.err" ); local rc=$?
-  rm -rf "${ws}"
+  ( cd "${ws}" && h_run_bounded "${gtime}" agy -p "${prompt}" --model "${model}" --output-format json --disable-slash-commands \
+      --settings "$(gp "${tmp}/settings.json")" --add-dir "${nctx}" </dev/null >"${out}" 2>"${out}.err" ); local rc=$?
+  local nblocked; nblocked="$(wc -l < "${tmp}/deny.txt" | tr -d ' ')"
+  local nskipped; nskipped="$(head -1 "${tmp}/deny.skipped" 2>/dev/null | tr -cd '0-9')"
+  local changed=""
+  [ -n "${root}" ] && [ "$(git -C "${root}" status --porcelain 2>/dev/null | cksum)" != "${before}" ] && changed=1
+  rm -rf "${tmp}"
+  gnotes() {
+    grep -i -E 'denied|not allowed|permission|approval|unknown flag|flag provided but not defined' "${out}.err" 2>/dev/null | head -8 | awk '{print "agy notice: " $0}'
+    [ -n "${changed}" ] && echo "GEMINI-WARNING: files in ${root} changed while Gemini was running (git status differs from before the run). Gemini's own edit tool was denied, but tests or scripts it ran may have written files: check git status"
+    [ -n "${nskipped}" ] && echo "GEMINI-WARNING: ${nskipped} path(s) containing parentheses could not be blocked from reading."
+    return 0
+  }
   local status resp err
   status="$(jq -r '.status // empty' "${out}" 2>/dev/null)"; resp="$(jq -r '.response // empty' "${out}" 2>/dev/null)"; err="$(jq -r '.error // empty' "${out}" 2>/dev/null)"
   local usage; usage="$(jq -r '.usage // empty | "tokens: \(.input_tokens // 0) in, \(.thinking_tokens // 0) thinking, \(.output_tokens // 0) out (\(.total_tokens // 0) total)"' "${out}" 2>/dev/null)"
   if [ "${rc}" -ne 0 ] || [ "${status}" != "SUCCESS" ] || [ -z "${resp}" ]; then
     echo "GEMINI-FAILED (${model}, exit ${rc}, status ${status:-none}): $(printf '%s' "${err}" | head -n 4 | tr '\n' ' ') $(tail -n 3 "${out}.err" 2>/dev/null | tr '\n' ' ')"
-    [ "${rc}" -eq 124 ] && echo "(timed out after ${gtime}s; raise HARNESS_GEMINI_TIMEOUT for very large repositories)"
-    echo "An unknown model slug fails here instead of falling back: \`agy models\` lists the slugs this account accepts."
+    gnotes
+    if [ "${rc}" -eq 124 ]; then echo "(timed out after ${gtime}s; raise HARNESS_GEMINI_TIMEOUT for very large repositories)"
+    elif [ "${rc}" -eq 0 ] && [ "${status}" = "SUCCESS" ]; then
+      echo "agy finished without an answer. That usually means it stopped on a tool call it was not allowed to make; any agy notice above names it. Nothing was saved."
+    elif grep -q -i -E 'unknown (flag|option)|flag provided but not defined' "${out}.err" 2>/dev/null; then
+      echo "This agy may be too old for --settings / --add-dir, which the read-only rules need: run \`agy update\`."
+    else
+      echo "Check \`harness doctor\`: it tests that agy is signed in and that the model slug is one \`agy models\` lists (an unknown slug fails here instead of falling back)."
+    fi
     rm -f "${out}" "${out}.err"; exit 6
   fi
   local rdir="${H_DIR}/gemini"; [ -n "${root}" ] && rdir="${root}/.claude/harness/gemini"
@@ -289,13 +365,13 @@ ${extra}"
   [ -f "${rdir}/.gitignore" ] || printf '# Gemini reports are local working notes; never committed.\n*\n' > "${rdir}/.gitignore"
   local rep; rep="${rdir}/$(date '+%Y%m%d-%H%M%S')-${kind}.md"; [ -e "${rep}" ] && rep="${rep%.md}-$$.md"
   { echo "# Gemini ${kind} — ${model} via Antigravity CLI"
-    echo; echo "$(date '+%Y-%m-%d %H:%M') · ran read-only on a disposable copy of ${root:-no repository}${usage:+ · ${usage}} · text below is Gemini's, unedited"
+    echo; echo "$(date '+%Y-%m-%d %H:%M') · ran in ${root:-an empty folder (no repository)} (may run tests and scripts; file edits and destructive commands denied; ${nblocked} credential paths blocked from reading)${usage:+ · ${usage}} · text below is Gemini's, unedited"
     echo; echo "---"; echo; printf '%s\n' "${resp}"
     echo; echo "---"; echo; echo "## Prompt as sent"; echo; echo '````'; printf '%s\n' "${prompt}"; echo '````'
   } > "${rep}"
   local shown="${rep}"; [ -n "${root}" ] && shown="${rep#"${root}"/}"
   echo "GEMINI-OK: ${kind} by ${model}, $(printf '%s\n' "${resp}" | wc -l | tr -d ' ') lines, saved to ${shown}${usage:+ (${usage})}"
-  grep -i -E 'denied|not allowed|permission' "${out}.err" 2>/dev/null | head -5 | awk '{print "agy notice: " $0}'
+  gnotes
   rm -f "${out}" "${out}.err"
 }
 
@@ -361,6 +437,16 @@ cmd_doctor() {
     bad "hook destructive-guard: registered without \"onFailure\": \"block\" and a timeout, so a timed-out or crashed guard lets the command through (re-run ./install.sh)"; fi
   if h_off; then bad "kill switch is ON — all workflow hooks are disabled (harness on to re-enable)"; fi
   [ -e "${CLAUDE_DIR}/codex-routing.on" ] && { command -v codex >/dev/null 2>&1 && good "Codex routing ON, codex $(codex --version 2>/dev/null | head -1)" || bad "Codex routing ON but the codex CLI is not installed"; } || echo "  off   Codex cross-vendor review (touch ${CLAUDE_DIR}/codex-routing.on to enable)"
+  if command -v agy >/dev/null 2>&1; then
+    local gm gmf="${H_DIR}/gemini-model" gl; [ -f "${gmf}" ] || gmf="${SELF_DIR}/../config/gemini-model"
+    gm="$(grep -Ev '^[[:space:]]*(#|$)' "${gmf}" 2>/dev/null | head -1 | tr -d '[:space:]')"
+    if gl="$(h_run_bounded 30 agy models </dev/null 2>&1)"; then
+      if [ -z "${gm}" ]; then bad "Gemini: no model slug configured in ${gmf}"
+      elif printf '%s\n' "${gl}" | tr -d '\r' | awk -v s="${gm}" '$1 == s { f = 1 } END { exit !f }'; then good "Gemini: agy $(agy --version 2>/dev/null | head -1 | tr -d '\r'), signed in, model ${gm} available"
+      else bad "Gemini: model ${gm} is not in \`agy models\` — put a listed slug on the last line of ${gmf}"; fi
+    elif printf '%s' "${gl}" | grep -q -i 'sign in'; then bad "Gemini: agy is installed but not signed in — run \`agy\` once in a terminal and follow the sign-in"
+    else bad "Gemini: \`agy models\` failed: $(printf '%s' "${gl}" | tail -n 1 | tr -d '\r')"; fi
+  else echo "  off   Gemini second opinion (/gemini-evaluate, /gemini-ask): Antigravity CLI (agy) not installed — Windows: winget install Google.AntigravityCLI; others: https://antigravity.google/docs; then run \`agy\` once to sign in"; fi
   echo "${ok} ok, ${warn} warning(s)"
   [ "${warn}" -eq 0 ]
 }

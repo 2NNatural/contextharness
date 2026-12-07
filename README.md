@@ -57,6 +57,7 @@ with `--top-model fable|opus`), then prints the one `/model` command to run.
 | `./install.sh --with-context-hook` / `--with-destructive-guard` | the two v1 hooks individually |
 | `./install.sh --remove-workflow-hooks` (etc.) | remove a hook group |
 | `./install.sh --with-codex-agents` | also write the Codex block (core + Codex addendum) into `~/.codex/AGENTS.md` |
+| `./install.sh --with-gemini` | install the Antigravity CLI (`agy`) when missing (winget on Windows, Google's install script elsewhere); part of `--recommended`; `HARNESS_NO_AGY_INSTALL=1` skips it; a failed install never fails the installer |
 | `./install.sh --with-self-compact` / `--remove-self-compact` | activate the `mods/self-compact` mod (`compact_context` tool): adds three `env` keys to `settings.json` (existing values kept, incl. `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`, which only sets the default for agents without a pinned model). Part of `--recommended`; the mod files are always copied to `~/.claude/mods` |
 | `./install.sh --rollback` | restore the state from before the last install |
 | `./install.sh --uninstall` | remove everything the installer added; your own settings stay |
@@ -125,18 +126,26 @@ A second opinion from a different vendor, run only when you type `/gemini-evalua
 Claude never starts it on its own (the skill has model invocation disabled and is not in the always-loaded rules).
 Claude writes down the repository's intended purpose (yours, if you give one) and where its tests and results live,
 then sends a fixed, neutral evaluation prompt through the Antigravity CLI in headless mode
-(`agy -p --model <slug> --output-format json --disable-slash-commands`). Gemini works in a disposable copy of the
-repository (tracked and untracked files plus `.git`; git-ignored files are left out), so it reads the code and
-evidence directly but cannot change your project: headless `agy` defaults to auto mode, which approves workspace
-edits, and `--mode plan` would turn the prompt into a planning request, so neither is relied on.
+(`agy -p --model <slug> --output-format json --disable-slash-commands`). Gemini runs in the repository itself (no
+copy) with per-run rules passed by `--settings` (never saved to agy's own settings). Allowed: reading files and running
+commands, so it can run the project's tests and read-only scripts. Denied: file writes, MCP tools, destructive commands
+(delete, `sudo`, downloads, `ssh`/`scp`), git commands that change the repository, commands naming `.env` or key files,
+and reading blacklisted files. The blacklist is gitignore-style patterns from `~/.claude/harness/gemini-deny` (shipped
+defaults: `.env*`, `*.pem`, `*.key`, ...; replaced on every install), `~/.claude/harness/gemini-deny.local` (yours, all
+projects) and `<project>/.claude/harness/gemini-deny` (one project), matched against tracked and untracked files; a
+`path:<absolute path>` line blocks a file or folder anywhere. Credential folders under your home directory and earlier
+Gemini reports are always blocked. Git-ignored logs and results stay readable. `agy` has no list or search tool, so a
+file list and the git status and recent commits are attached from a temporary folder. The prompt says nothing may be
+modified. This is not a sandbox: the command rules match command text only, so a script can do what its text does not
+show; Gemini can read any file you can read that is not blacklisted; tests it runs may write files. If `git status`
+differs after the run, `harness` prints a GEMINI-WARNING.
 Gemini's answer is saved unedited to `.claude/harness/gemini/<timestamp>-evaluate.md` with the prompt as sent.
 Claude replies with the path and stops. It never opens the report (no tokens spent on it, no chance to alter it):
-no rebuttal, no summary, no fixes until you ask. Reports are git-ignored (the folder carries its own `.gitignore`) and are left out of
-the copy Gemini works on, so they are never committed and cannot anchor a new run. The default slug is `gemini-4-neon-high` (`config/gemini-model`; `agy models` lists the others, and an unknown
-slug fails instead of silently falling back). Requires `agy` on PATH and signed in, and `jq`.
+no rebuttal, no summary, no fixes until you ask. Reports are git-ignored (the folder carries its own `.gitignore`) and blocked from Gemini's reading, so they are never committed and cannot anchor a new run. The default slug is `gemini-4-neon-high` (`config/gemini-model`; `agy models` lists the others, and an unknown
+slug fails instead of silently falling back). Requires `jq` and `agy`. `./install.sh --with-gemini` (part of `--recommended`) installs `agy` when missing (winget on Windows, Google's install script elsewhere; `HARNESS_NO_AGY_INSTALL=1` skips it); by hand: `winget install Google.AntigravityCLI` or https://antigravity.google/docs. Then run `agy` once to sign in; `harness doctor` checks that it is installed, signed in and lists the configured slug. Verified on Windows only (agy 1.5.25); Linux is unverified.
 
 For a narrower question, `/gemini-ask <subject>` sends one specific subject (a module, a design choice, a proposal
-next to the current state) through the same read-only path, wrapped in a fixed prompt with the same tone: assess it
+next to the current state) through the same rules, wrapped in a fixed prompt with the same tone: assess it
 on the evidence, hold the current approach and any alternative to the same standard, no expectation of change.
 Claude passes along facts and file locations but not its own view, so Gemini's answer is independent. Gemini's
 reply goes to a `-ask.md` report the same way. Claude reads it once and does not repeat it. Its reply is the path

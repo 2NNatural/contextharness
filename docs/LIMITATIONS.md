@@ -312,6 +312,7 @@
 - macOS (bash 3.2, BSD tools) has never been run. Its known portability hazards (negative
   `head` counts, `sed` newline replacement, missing `timeout`) are covered only by a static
   lint test.
+- `/gemini-evaluate` and `/gemini-ask` run agy in the repository with file writes, MCP, destructive commands, repository-changing git commands and blacklisted files (`gemini-deny`) denied. This is not a sandbox: the command rules match command text only, so a script can do what its text does not show; any file the user can read and that is not blacklisted is readable (including untracked files); tests Gemini runs may write files (GEMINI-WARNING when `git status` changes). Verified with a real agy run on Windows (1.5.25) only; Linux is unverified.
 - This repo's own `CONTEXT.md` contains historical facts that are now stale (model IDs and
   availability notes from mid-2026). They were left as the operator's record and flagged
   rather than rewritten.

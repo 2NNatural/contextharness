@@ -17,6 +17,7 @@
 # If the preflight cannot reach the model, the run ABORTS with exit 2: no hook
 # contract was tested, and nothing counts as a pass.
 set -u
+export HARNESS_NO_AGY_INSTALL=1   # tests never install software
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REAL_CFG="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"   # captured before HOME is redirected
 command -v claude >/dev/null 2>&1 || { echo "SKIP: claude CLI not found"; exit 0; }

@@ -106,6 +106,8 @@ ContextHarness ${VERSION} installer
   ./install.sh --with-context-hook | --with-destructive-guard
   ./install.sh --remove-workflow-hooks | --remove-context-hook | --remove-destructive-guard
   ./install.sh --with-codex-agents   also install the shared core (Codex addendum) into ${CODEX_HOME_DIR}/AGENTS.md
+  ./install.sh --with-gemini         install the Antigravity CLI (agy) for /gemini-evaluate and /gemini-ask when missing
+                                     (part of --recommended; HARNESS_NO_AGY_INSTALL=1 skips it)
   ./install.sh --with-self-compact | --remove-self-compact
                                      activate the self-compact mod (compact_context tool): adds env keys
                                      CLAUDE_CODE_ENABLE_FUNCTION_HOOKS, CLAUDE_CODE_PLUGIN_DIRS and
@@ -125,6 +127,7 @@ WITH_GUARD=0; REMOVE_GUARD=0
 WITH_WORKFLOW=0; REMOVE_WORKFLOW=0
 WITH_CODEX_AGENTS=0
 WITH_SELF_COMPACT=0; REMOVE_SELF_COMPACT=0
+WITH_GEMINI=0
 ROLLBACK=0; UNINSTALL=0
 INIT_INVENTORY=0; REFRESH_CODEX=0; OTHER_FLAGS=0
 while [ $# -gt 0 ]; do
@@ -133,7 +136,8 @@ while [ $# -gt 0 ]; do
     --top-model)
       if [ $# -lt 2 ]; then echo "error: --top-model requires a value (fable or opus)" >&2; exit 1; fi
       TOP_MODEL="$2"; OTHER_FLAGS=1; shift 2 ;;
-    --recommended)             WITH_CONTEXT_HOOK=1; WITH_GUARD=1; WITH_WORKFLOW=1; WITH_SELF_COMPACT=1; OTHER_FLAGS=1; shift ;;
+    --recommended)             WITH_CONTEXT_HOOK=1; WITH_GUARD=1; WITH_WORKFLOW=1; WITH_SELF_COMPACT=1; WITH_GEMINI=1; OTHER_FLAGS=1; shift ;;
+    --with-gemini)             WITH_GEMINI=1;   OTHER_FLAGS=1; shift ;;
     --with-context-hook)       WITH_CONTEXT_HOOK=1;   OTHER_FLAGS=1; shift ;;
     --remove-context-hook)     REMOVE_CONTEXT_HOOK=1; OTHER_FLAGS=1; shift ;;
     --with-destructive-guard)  WITH_GUARD=1;   OTHER_FLAGS=1; shift ;;
@@ -459,7 +463,7 @@ managed_paths() {
   for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
   for d in "${MODS_SRC}"/*/; do [ -d "$d" ] && echo "mods/$(basename "$d")"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
-  echo "harness/VERSION"; echo "harness/codex-tiers"; echo "harness/gemini-model"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
+  echo "harness/VERSION"; echo "harness/codex-tiers"; echo "harness/gemini-model"; echo "harness/gemini-deny"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
   echo "CLAUDE.md"; echo "settings.json"
 }
 snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
@@ -632,6 +636,7 @@ if [ -f "${REPO_DIR}/scripts/harness" ]; then
 fi
 [ -f "${REPO_DIR}/config/codex-tiers" ] && cp "${REPO_DIR}/config/codex-tiers" "${H_HOME}/codex-tiers"
 [ -f "${REPO_DIR}/config/gemini-model" ] && cp "${REPO_DIR}/config/gemini-model" "${H_HOME}/gemini-model"
+[ -f "${REPO_DIR}/config/gemini-deny" ] && cp "${REPO_DIR}/config/gemini-deny" "${H_HOME}/gemini-deny"
 printf '%s\n' "${VERSION}" > "${H_HOME}/VERSION"
 
 # 1f. Mods (plugin dirs, e.g. self-compact). Copied always; only activated by --with-self-compact.
@@ -713,6 +718,32 @@ Done (ContextHarness ${VERSION}). Next steps:
   6. Check the install any time: ${SCRIPTS_DIR}/harness doctor
   7. Undo this install: ./install.sh --rollback
 DONE
+
+# Antigravity CLI (agy) for /gemini-evaluate and /gemini-ask. Installed with --with-gemini (part of
+# --recommended) when it is missing: winget on Windows where available, otherwise Google's own
+# install script. A failed install never fails this installer. HARNESS_NO_AGY_INSTALL=1 skips it.
+AGY_SIGNIN="Then run \`agy\` once in a terminal and follow the sign-in (on a server without a browser it prints a link to open elsewhere), and check with: ${SCRIPTS_DIR}/harness doctor"
+if command -v agy >/dev/null 2>&1; then :
+elif [ "${WITH_GEMINI}" -eq 1 ] && [ -z "${HARNESS_NO_AGY_INSTALL:-}" ]; then
+  echo "Installing the Antigravity CLI (agy) for /gemini-evaluate and /gemini-ask..."
+  agy_rc=1
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+      if command -v winget >/dev/null 2>&1; then
+        winget install --id Google.AntigravityCLI -e --source winget --disable-interactivity >/dev/null 2>&1 && agy_rc=0 || agy_rc=$?
+      elif command -v powershell >/dev/null 2>&1; then
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex" >/dev/null 2>&1 && agy_rc=0 || agy_rc=$?
+      fi ;;
+    *)
+      if command -v curl >/dev/null 2>&1; then
+        curl -fsSL https://antigravity.google/cli/install.sh | bash >/dev/null 2>&1 && agy_rc=0 || agy_rc=$?
+      fi ;;
+  esac
+  if [ "${agy_rc}" -eq 0 ]; then echo "installed: Antigravity CLI (agy). Open a new terminal so it is on PATH. ${AGY_SIGNIN}"
+  else echo "Could not install the Antigravity CLI automatically (Gemini skills stay off; everything else is installed). Install it by hand: https://antigravity.google/docs/getting-started/ . ${AGY_SIGNIN}"; fi
+else
+  echo "Optional (/gemini-evaluate, /gemini-ask): the Antigravity CLI (agy) is not installed. ./install.sh --with-gemini (or --recommended) installs it. ${AGY_SIGNIN}"
+fi
 
 if [ -e "${CODEX_TOGGLE}" ]; then
   echo "Codex routing is ON: after any Codex CLI update run ./install.sh --refresh-codex (restarts the plugin's resident broker, which pins the old CLI)."
