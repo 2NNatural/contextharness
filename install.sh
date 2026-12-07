@@ -459,7 +459,7 @@ managed_paths() {
   for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
   for d in "${MODS_SRC}"/*/; do [ -d "$d" ] && echo "mods/$(basename "$d")"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
-  echo "harness/VERSION"; echo "harness/codex-tiers"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
+  echo "harness/VERSION"; echo "harness/codex-tiers"; echo "harness/gemini-model"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
   echo "CLAUDE.md"; echo "settings.json"
 }
 snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
@@ -631,6 +631,7 @@ if [ -f "${REPO_DIR}/scripts/harness" ]; then
   echo "installed script: ${SCRIPTS_DIR}/harness"
 fi
 [ -f "${REPO_DIR}/config/codex-tiers" ] && cp "${REPO_DIR}/config/codex-tiers" "${H_HOME}/codex-tiers"
+[ -f "${REPO_DIR}/config/gemini-model" ] && cp "${REPO_DIR}/config/gemini-model" "${H_HOME}/gemini-model"
 printf '%s\n' "${VERSION}" > "${H_HOME}/VERSION"
 
 # 1f. Mods (plugin dirs, e.g. self-compact). Copied always; only activated by --with-self-compact.

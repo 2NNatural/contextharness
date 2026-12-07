@@ -524,6 +524,50 @@ done
 t0="$(date +%s)"; R="$(echo x | PATH="$STUB:$PATH" CODEX_STUB_SLEEP=1 HARNESS_FORCE_WATCHDOG=1 HARNESS_CODEX_TIMEOUT=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" codex-review review - 2>&1)"; rc=$?; el=$(( $(date +%s) - t0 ))
 [ "$rc" = 6 ] && printf '%s' "$R" | grep -q CODEX-FAILED && printf '%s' "$R" | grep -q 'timed out' && [ "$el" -lt 7 ] \
   && pass "T40h a hung codex call is stopped by the watchdog and reported as CODEX-FAILED (${el}s)" || fail "T40h rc=$rc ${el}s: $R"
+# T40p-u gemini-evaluate: manual-only skill, fixed prompt, read-only, output returned unedited.
+GS="$SANDBOX/t40gem"; GP="$SANDBOX/t40gproj"; mkdir -p "$GS" "$GP/sub"; git -C "$GP" init -q; echo a > "$GP/f.txt"
+cat > "$GS/agy" <<'STUBEOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--help" ]; then echo "  --mode <mode>  agent mode: default | plan"; exit 0; fi
+pwd > "${GEM_STUB_LOG}.cwd"; m=""; p=""; am=""
+while [ $# -gt 0 ]; do case "$1" in --model) m="$2"; shift ;; -p) p="$2"; shift ;; --mode) am="$2"; shift ;; esac; shift; done
+printf '%s' "$p" > "${GEM_STUB_LOG}.prompt"; echo "model=$m approval=$am" > "$GEM_STUB_LOG"
+[ -n "${GEM_STUB_WRITE:-}" ] && echo changed >> f.txt
+[ -n "${GEM_STUB_FAIL:-}" ] && { echo "auth error" >&2; exit 2; }
+echo "NEON ASSESSMENT: keep the current approach."
+STUBEOF
+chmod +x "$GS/agy"; export GEM_STUB_LOG="$SANDBOX/t40.gemlog"
+echo "Route work to the cheapest capable model." > "$SANDBOX/t40.purpose"; echo "tests/run-tests.sh — test suite" > "$SANDBOX/t40.evid"
+R="$(cd "$GP/sub" && PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate "$SANDBOX/t40.purpose" "$SANDBOX/t40.evid" 2>&1)"
+exp_p="Evaluate this repository against its intended purpose: Route work to the cheapest capable model.
+
+Examine the implementation and available tests, results, and operational evidence. Explain what the evidence supports, what it contradicts, and what cannot be determined.
+
+Assess how effectively it accomplishes its purpose relative to the complexity it introduces, considering whether that complexity serves a demonstrated need.
+
+There is no required number of findings and no expectation that changes are needed. Apply the same evidentiary standard to keeping the current approach and changing it.
+
+Give your overall assessment, supporting evidence, and material uncertainties. Recommend action only where the evidence warrants it. Do not modify the project."
+got_p="$(cat "$GEM_STUB_LOG.prompt")"
+[ "${got_p#"$exp_p"}" != "$got_p" ] && printf '%s' "$got_p" | grep -q 'tests/run-tests.sh — test suite' \
+  && pass "T40p gemini-evaluate sends the exact neutral prompt with the purpose filled in, plus the evidence locations" || fail "T40p prompt wrong: $got_p"
+grep -q 'model=gemini-4-neon approval=plan' "$GEM_STUB_LOG" && [ "$(cat "$GEM_STUB_LOG.cwd")" = "$(cd "$GP" && pwd -P)" ] \
+  && printf '%s' "$R" | grep -q '=== Gemini evaluation — gemini-4-neon' && printf '%s' "$R" | grep -q 'NEON ASSESSMENT: keep the current approach.' && ! printf '%s' "$R" | grep -q WARNING \
+  && pass "T40q default model gemini-4-neon, plan (read-only) mode, via agy, run from the repo root, output returned attributed and unedited" || fail "T40k: $R / $(cat "$GEM_STUB_LOG") / $(cat "$GEM_STUB_LOG.cwd")"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model gemini-4-carbon - 2>&1)"
+grep -q 'model=gemini-4-carbon' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'gemini-4-carbon' \
+  && pass "T40r --model overrides the default Gemini model" || fail "T40l: $R"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_WRITE=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
+printf '%s' "$R" | grep -q 'WARNING: the working tree changed' && printf '%s' "$R" | grep -q 'f.txt' \
+  && pass "T40s a Gemini run that modifies the project is reported, with the changed files" || fail "T40m: $R"
+R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_FAIL=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc=$?
+R2="$(cd "$GP" && echo purpose | PATH="/usr/bin:/bin" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
+[ "$rc" = 6 ] && printf '%s' "$R" | grep -q 'GEMINI-FAILED (gemini-4-neon, exit 2): auth error' && [ "$rc2" = 4 ] && printf '%s' "$R2" | grep -q GEMINI-UNAVAILABLE \
+  && pass "T40t a failed or missing Antigravity CLI is reported as such (no evaluation substituted)" || fail "T40t rc=$rc [$R] rc2=$rc2 [$R2]"
+f="$REPO/skills/gemini-evaluate/SKILL.md"
+grep -qx 'disable-model-invocation: true' "$f" && grep -q 'unedited' "$f" && grep -q 'Then stop' "$f" \
+  && ! grep -rn 'gemini-4-neon' "$REPO/core" "$REPO/skills" "$REPO/agents" "$REPO/scripts" >/dev/null 2>&1 \
+  && pass "T40u /gemini-evaluate is manual-only (model invocation disabled), relays unedited, stops; model ID lives only in config/gemini-model" || fail "T40u skill contract or model-ID drift"
 PYS="$SANDBOX/t40py"; mkdir -p "$PYS"; printf '#!/bin/sh\nexit 0\n' > "$PYS/python"; chmod +x "$PYS/python"
 R="$( PATH="$PYS"; . "$HK/harness-lib.sh"; h_python )"
 [ "$R" = python ] && pass "T40i h_python falls back to 'python' when python3 is absent" || fail "T40i h_python returned [$R]"
@@ -937,7 +981,8 @@ rm -rf "${GP:?}"
 H="$SANDBOX/t42"; mkdir -p "$H"; HOME="$H" bash "$REPO/install.sh" --with-codex-agents >/dev/null 2>&1
 blk() { awk '/^<!-- model-harness:start -->$/{f=1} f; /^<!-- model-harness:end -->$/{f=0}' "$1"; }
 cb="$(blk "$H/.claude/CLAUDE.md" | wc -c)"; xb="$(blk "$H/.codex/AGENTS.md" | wc -c)"
-db="$(cat "$REPO"/agents/*.md "$REPO"/skills/*/SKILL.md | sed -n 's/^description: //p' | wc -c)"
+# Manual-only skills (disable-model-invocation: true) are not loaded into context, so they do not count.
+db="$(for f in "$REPO"/agents/*.md "$REPO"/skills/*/SKILL.md; do grep -qx 'disable-model-invocation: true' "$f" || sed -n 's/^description: //p' "$f"; done | wc -c)"
 [ "$cb" -gt 0 ] && [ $((cb + db)) -le 5600 ] && pass "T42a Claude always-loaded text within its 5600-byte (~1,250-token) budget ($cb block + $db descriptions)" || fail "T42a Claude always-loaded over budget: $cb block + $db descriptions"
 [ "$xb" -gt 0 ] && [ "$xb" -le 3080 ] && pass "T42a2 Codex always-loaded block within its 3080-byte (~700-token) budget ($xb bytes)" || fail "T42a2 Codex block over budget: $xb bytes"
 # One source of truth: both installed blocks are exactly marker + core/CORE.md + that vendor's addendum + marker,
@@ -952,9 +997,10 @@ for d in "$REPO"/skills/*/; do n="$(basename "$d")"; f="$d/SKILL.md"
   [ "$(sed -n '1p' "$f")" = "---" ] && [ "$(sed -n 's/^name: //p' "$f" | head -1)" = "$n" ] || bad="$bad $n(frontmatter)"
   dl="$(sed -n 's/^description: //p' "$f" | head -1 | wc -c)"; { [ "$dl" -gt 40 ] && [ "$dl" -le 1536 ]; } || bad="$bad $n(description $dl chars)"
   [ "$(wc -l < "$f")" -le 500 ] || bad="$bad $n(too long)"
-  grep -q "\`$n\`" "$REPO/core/CLAUDE.md" || bad="$bad $n(not listed in core)"
+  if grep -qx 'disable-model-invocation: true' "$f"; then grep -q "\`$n\`" "$REPO/core/CLAUDE.md" && bad="$bad $n(manual-only skill listed in core)"
+  else grep -q "\`$n\`" "$REPO/core/CLAUDE.md" || bad="$bad $n(not listed in core)"; fi
 done
-[ -z "$bad" ] && pass "T42b every skill has valid frontmatter, a bounded description, and is listed in the core block" || fail "T42b skill problems:$bad"
+[ -z "$bad" ] && pass "T42b every skill has valid frontmatter, a bounded description, and is listed in the core block (manual-only skills are not)" || fail "T42b skill problems:$bad"
 bad=""; for a in scout executor verifier architect oracle; do grep -q "\`$a\`" "$REPO/core/CLAUDE.md" && [ -f "$REPO/agents/$a.md" ] || bad="$bad $a"; done
 [ -z "$bad" ] && pass "T42c every agent in the routing table exists" || fail "T42c missing agents:$bad"
 ! grep -rn 'gpt-[0-9]' "$REPO/core" "$REPO/skills" "$REPO/agents" >/dev/null 2>&1 \

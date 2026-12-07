@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — /gemini-evaluate
+
+- `skills/gemini-evaluate/`: manual-only skill (`disable-model-invocation: true`; never auto-triggered, unlike the Codex second opinion). Claude states the repo's intended purpose and the locations of existing evidence, runs `harness gemini-evaluate`, returns Gemini's assessment verbatim and attributed, then stops.
+- `harness gemini-evaluate [--model <slug>] <purpose-file> [evidence-file]`: sends the fixed neutral evaluation prompt through the Antigravity CLI (`agy -p --model <slug>`, `--mode plan` where offered, stdin closed) from the repository root; reports any working-tree change made during the run. Default model `gemini-4-neon`, kept only in `config/gemini-model` (installed to `~/.claude/harness/gemini-model`).
+- Tests T40p–u; T42a/T42b no longer count or require core listing for manual-only skills (they are not loaded into context).
+
 ## Unreleased — self-compact mod, report discipline
 
 - `mods/self-compact/`: plugin giving the model a `compact_context` tool (runs `/compact` at the end of the turn). `install.sh` always copies it to `~/.claude/mods/self-compact`; `--with-self-compact` (also part of `--recommended`) adds env keys `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`, `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` (default only for agents without a pinned model) to `settings.json`, never overwriting an existing value; `--remove-self-compact`, `--uninstall` and `--rollback` undo it. Tests T56a-f.

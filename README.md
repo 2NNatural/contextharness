@@ -76,6 +76,7 @@ orchestrator — your strongest model; holds decisions and summaries, not file d
    ├─ agents     scout (haiku, read) · executor (sonnet, write) · verifier (sonnet, break it)
    │             architect (opus, design/review) · oracle (top model, huge context)
    ├─ skills     plan · verify · review · audit · learn · parallel · routing-refresh   (loaded on demand)
+   │             gemini-evaluate   (manual only: /gemini-evaluate)
    └─ hooks      journal · stop-gate · session-state · destructive-guard · context-meter
                  (run every time, whether or not the model remembers the rules)
 ```
@@ -113,8 +114,20 @@ being trusted, is not run automatically, and only the operator can re-trust it.
 ~/.claude/scripts/harness lessons list    # recurring mistake classes
 ~/.claude/scripts/harness undo            # checkpoints taken at session start
 ~/.claude/scripts/harness review-snapshot # id of the working tree (incl. untracked) before a code review round; `diff <id>` = delta
+~/.claude/scripts/harness gemini-evaluate <purpose-file> [evidence-file]  # used by /gemini-evaluate
 ~/.claude/scripts/harness off             # kill switch (harness on to restore)
 ```
+
+### Gemini evaluation (`/gemini-evaluate`)
+
+A second opinion from a different vendor, run only when you type `/gemini-evaluate [purpose] [--model <slug>]`.
+Claude never starts it on its own (the skill has model invocation disabled and is not in the always-loaded rules).
+Claude writes down the repository's intended purpose (yours, if you give one) and where its tests and results live,
+then runs a fixed, neutral evaluation prompt through the Antigravity CLI (`agy -p`) from the repository root, so
+Gemini reads the code and evidence itself. The answer comes back verbatim, labelled as Gemini's, and Claude stops:
+no rebuttal, no summary, no fixes until you ask. The default model is Gemini 4 Neon (`config/gemini-model`).
+The run is read-only: plan mode where `agy` offers it, and a before/after snapshot of the working tree that
+reports any file Gemini changed. Requires `agy` on PATH and signed in.
 
 ## Model routing
 
@@ -202,7 +215,7 @@ found.
 | `core/CORE.md` | Single source of truth: rules shared by Claude Code and Codex |
 | `core/CLAUDE.md` · `core/CODEX.md` | Short Claude-only and Codex-only addenda; the installer builds each block as core + addendum |
 | `agents/` | scout, executor, verifier, architect, oracle |
-| `skills/` | plan, verify, review, audit (+ `STANDARD.md`), learn, parallel, routing-refresh |
+| `skills/` | plan, verify, review, audit (+ `STANDARD.md`), learn, parallel, routing-refresh, gemini-evaluate (manual only) |
 | `hooks/` | the six hooks and their shared library |
 | `scripts/harness` | the CLI · `scripts/codex-refresh.sh` Codex CLI/broker refresh |
 | `config/codex-tiers` | Codex model/effort table |

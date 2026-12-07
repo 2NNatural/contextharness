@@ -7,6 +7,7 @@
 #   harness stats [--days N]          real token use per model from session transcripts
 #   harness lessons add|list|propose  the lesson ledger behind the `learn` skill
 #   harness codex-review <class> ...  read-only cross-vendor review via `codex exec` (toggle-gated)
+#   harness gemini-evaluate [--model id] <purpose-file> [evidence-file]  manual read-only Gemini evaluation via the Antigravity CLI (agy)
 #   harness undo [session-id]         show how to restore the checkpoint taken at session start
 #   harness review-snapshot [diff <id>]  snapshot id of the working tree incl. untracked files; `diff <id>` = changes since it
 #   harness doctor                    is everything installed and live?
@@ -196,6 +197,70 @@ ${prompt}"
   rm -f "${out}" "${out}.log" "${out}.prompt"
 }
 
+cmd_gemini() {
+  # harness gemini-evaluate [--model <id>] <purpose-file | -> [evidence-file]
+  # Manual only (the /gemini-evaluate skill). Sends the fixed neutral evaluation prompt to a
+  # Gemini model through the Antigravity CLI (`agy -p`, headless), run from the repository root so
+  # it reads the repo itself, and prints its answer unedited. Read-only: `--mode plan` where this
+  # agy build offers it, never --dangerously-skip-permissions, stdin closed (agy print mode can
+  # hang on an open stdin), and a before/after snapshot of the working tree so any modification
+  # is reported whatever agy's own permission settings allow.
+  local model=""
+  if [ "${1:-}" = "--model" ]; then model="${2:-}"; shift 2 2>/dev/null || shift; fi
+  case "${1:-}" in --model=*) model="${1#--model=}"; shift ;; esac
+  local pf="${1:-}" ef="${2:-}"
+  [ -n "${pf}" ] || { echo "usage: harness gemini-evaluate [--model <id>] <purpose-file | -> [evidence-file]" >&2; exit 1; }
+  command -v agy >/dev/null 2>&1 || { echo "GEMINI-UNAVAILABLE: the Antigravity CLI (agy) is not on PATH. No evaluation was run."; exit 4; }
+  if [ -z "${model}" ]; then
+    local mf="${H_DIR}/gemini-model"; [ -f "${mf}" ] || mf="${SELF_DIR}/../config/gemini-model"
+    model="$(grep -Ev '^[[:space:]]*(#|$)' "${mf}" 2>/dev/null | head -1 | tr -d '[:space:]')"
+  fi
+  [ -n "${model}" ] || { echo "harness: no Gemini model configured (config/gemini-model) and no --model given" >&2; exit 1; }
+  local purpose; if [ "${pf}" = "-" ]; then purpose="$(cat)"; else purpose="$(cat "${pf}")" || exit 1; fi
+  [ -n "$(printf '%s' "${purpose}" | tr -d '[:space:]')" ] || { echo "harness: the purpose is empty" >&2; exit 1; }
+  local evidence=""; [ -n "${ef}" ] && { evidence="$(cat "${ef}")" || exit 1; }
+  local root; root="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null)" || root="${PWD}"
+  local prompt="Evaluate this repository against its intended purpose: ${purpose}
+
+Examine the implementation and available tests, results, and operational evidence. Explain what the evidence supports, what it contradicts, and what cannot be determined.
+
+Assess how effectively it accomplishes its purpose relative to the complexity it introduces, considering whether that complexity serves a demonstrated need.
+
+There is no required number of findings and no expectation that changes are needed. Apply the same evidentiary standard to keeping the current approach and changing it.
+
+Give your overall assessment, supporting evidence, and material uncertainties. Recommend action only where the evidence warrants it. Do not modify the project.
+
+Repository root (your working directory): ${root}"
+  [ -n "${evidence}" ] && prompt="${prompt}
+Locations of available tests, results and operational evidence:
+${evidence}"
+  local args=(--model "${model}") help; help="$(agy --help 2>&1 </dev/null)"
+  printf '%s' "${help}" | grep -q -- '--mode' && printf '%s' "${help}" | grep -qw 'plan' && args+=(--mode plan)
+  local before=""; before="$(cd "${root}" && cmd_snapshot 2>/dev/null)" || before=""
+  local gtime="${HARNESS_GEMINI_TIMEOUT:-1200}"; case "${gtime}" in ''|*[!0-9]*|0) gtime=1200 ;; esac
+  local out; out="$(mktemp)"
+  ( cd "${root}" && h_run_bounded "${gtime}" agy "${args[@]}" -p "${prompt}" </dev/null >"${out}" 2>"${out}.err" ); local rc=$?
+  if [ "${rc}" -ne 0 ] || [ ! -s "${out}" ]; then
+    echo "GEMINI-FAILED (${model}, exit ${rc}): $(tail -n 5 "${out}.err" 2>/dev/null | tr '\n' ' ')"
+    [ "${rc}" -eq 0 ] && echo "(agy exited 0 but printed nothing; a known agy print-mode issue when stdout is a pipe)"
+    echo "If the model was rejected, \`agy models\` lists the slugs this account accepts; pass one with --model."
+    [ "${rc}" -eq 124 ] && echo "(timed out after ${gtime}s; raise HARNESS_GEMINI_TIMEOUT for very large repositories)"
+    rm -f "${out}" "${out}.err"; exit 6
+  fi
+  echo "=== Gemini evaluation — ${model} (read-only; text below is Gemini's, unedited) ==="
+  cat "${out}"
+  echo "=== end of Gemini evaluation ==="
+  if [ -n "${before}" ]; then
+    local after; after="$(cd "${root}" && cmd_snapshot 2>/dev/null)" || after=""
+    if [ -n "${after}" ] && [ "${after}" != "${before}" ]; then
+      echo "WARNING: the working tree changed during the evaluation. Changed files:"
+      git -C "${root}" diff --stat "${before}" "${after}"
+      echo "Restore with: git -C '${root}' diff ${before} ${after}   (review, then revert as needed)"
+    fi
+  fi
+  rm -f "${out}" "${out}.err"
+}
+
 cmd_snapshot() {
   # harness review-snapshot [diff <id>]: a tree id of the working tree (tracked, modified and
   # untracked non-ignored files; tracked files stay even if now ignored) built in a temporary index seeded from HEAD; the real index, tree, stash and HEAD are untouched.
@@ -270,10 +335,11 @@ case "${1:-}" in
   stats)         shift; cmd_stats "$@" ;;
   lessons)       shift; cmd_lessons "$@" ;;
   codex-review)  shift; cmd_codex "$@" ;;
+  gemini-evaluate) shift; cmd_gemini "$@" ;;
   undo)          shift; cmd_undo "$@" ;;
   review-snapshot) shift; cmd_snapshot "$@" ;;
   doctor)        cmd_doctor ;;
   off)           mkdir -p "${H_DIR}"; touch "${H_DIR}/off"; echo "workflow hooks disabled (harness on to re-enable)" ;;
   on)            rm -f "${H_DIR}/off"; echo "workflow hooks enabled" ;;
-  *)             sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *)             sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
