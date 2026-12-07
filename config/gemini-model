@@ -2,5 +2,7 @@
 # the Antigravity CLI (agy). Must be a slug that `agy models` lists; Gemini 4 Neon slugs carry the
 # reasoning effort: gemini-4-neon-low | -medium | -high | -xhigh. An unknown slug fails loudly.
 # One slug on the first non-comment line. Override per run with --model <slug>.
+# high is the default: deep enough for evidence-based review without xhigh's extra quota and run time.
+# Each report records the run's token usage, so the effort levels can be compared on real runs.
 # This file is the ONLY place the default Gemini model slug lives.
-gemini-4-neon-xhigh
+gemini-4-neon-high

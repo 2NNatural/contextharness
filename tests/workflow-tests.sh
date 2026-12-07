@@ -536,7 +536,7 @@ while [ $# -gt 0 ]; do case "$1" in --model) m="$2"; shift ;; -p) p="$2"; shift 
 printf '%s' "$p" > "${GEM_STUB_LOG}.prompt"; echo "model=$m format=$of" > "$GEM_STUB_LOG"
 [ -n "${GEM_STUB_WRITE:-}" ] && echo changed >> f.txt
 if [ "$m" = "bogus" ]; then echo '{"status":"ERROR","response":"","error":"invalid model selection: model bogus is not recognized"}'; echo "error" >&2; exit 1; fi
-jq -cn '{status:"SUCCESS",response:"NEON ASSESSMENT: keep the current approach.\nLine \"two\"."}'
+jq -cn '{status:"SUCCESS",response:"NEON ASSESSMENT: keep the current approach.\nLine \"two\".",usage:{input_tokens:900,output_tokens:40,thinking_tokens:300,total_tokens:1240}}'
 STUBEOF
 chmod +x "$GS/agy"; export GEM_STUB_LOG="$SANDBOX/t40.gemlog"
 echo "Route work to the cheapest capable model." > "$SANDBOX/t40.purpose"; echo "sub/results.txt — results" > "$SANDBOX/t40.evid"
@@ -554,13 +554,13 @@ got_p="$(cat "$GEM_STUB_LOG.prompt")"
 [ "${got_p#"$exp_p"}" != "$got_p" ] && printf '%s' "$got_p" | grep -q 'sub/results.txt — results' \
   && pass "T40p gemini-evaluate sends the exact neutral prompt with the purpose filled in, plus the evidence locations" || fail "T40p prompt wrong: $got_p"
 fl="$(cat "$GEM_STUB_LOG.flags")"; cwd="$(cat "$GEM_STUB_LOG.cwd")"
-grep -q 'model=gemini-4-neon-xhigh format=json' "$GEM_STUB_LOG" && printf '%s' "$fl" | grep -q -- '--disable-slash-commands' \
+grep -q 'model=gemini-4-neon-high format=json' "$GEM_STUB_LOG" && printf '%s' "$fl" | grep -q -- '--disable-slash-commands' \
   && ! printf '%s' "$fl" | grep -q -e '--mode ' -e '--dangerously' && [ "$cwd" != "$(cd "$GP" && pwd -P)" ] && [ ! -d "$cwd" ] \
   && grep -qx results.txt "$GEM_STUB_LOG.ls" && grep -qx .git "$GEM_STUB_LOG.ls" && ! grep -qx ign "$GEM_STUB_LOG.ls" \
-  && rf="$GP/$(printf '%s' "$R" | sed -n 's/^GEMINI-OK: evaluate by gemini-4-neon-xhigh, 2 lines, saved to //p')" && [ -f "$rf" ] && case "$rf" in "$GP/.claude/harness/gemini/"*-evaluate.md) true ;; *) false ;; esac \
-  && grep -qx 'NEON ASSESSMENT: keep the current approach.' "$rf" && grep -qxF 'Line "two".' "$rf" && grep -q '^# Gemini evaluate — gemini-4-neon-xhigh' "$rf" && grep -qF "$exp_p" "$rf" \
-  && ! printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
-  && pass "T40q default slug gemini-4-neon-xhigh, agy -p JSON headless, no plan mode or skip-permissions, run in a removed copy (tracked+untracked+.git, not ignored); response saved unedited and attributed to a report file, never printed" || fail "T40q: $R / $(cat "$GEM_STUB_LOG") / $fl / $cwd / $(tr '\n' ' ' < "$GEM_STUB_LOG.ls")"
+  && rf="$GP/$(printf '%s' "$R" | sed -n 's/^GEMINI-OK: evaluate by gemini-4-neon-high, 2 lines, saved to //; s/ (tokens: .*//p')" && [ -f "$rf" ] && case "$rf" in "$GP/.claude/harness/gemini/"*-evaluate.md) true ;; *) false ;; esac \
+  && grep -qx 'NEON ASSESSMENT: keep the current approach.' "$rf" && grep -qxF 'Line "two".' "$rf" && grep -q '^# Gemini evaluate — gemini-4-neon-high' "$rf" && grep -qF "$exp_p" "$rf" \
+  && ! printf '%s' "$R" | grep -q 'NEON ASSESSMENT' && printf '%s' "$R" | grep -q '(tokens: 900 in, 300 thinking, 40 out (1240 total))' && grep -q 'tokens: 900 in, 300 thinking' "$rf" \
+  && pass "T40q default slug gemini-4-neon-high, agy -p JSON headless, no plan mode or skip-permissions, run in a removed copy (tracked+untracked+.git, not ignored); response saved unedited and attributed to a report file, never printed" || fail "T40q: $R / $(cat "$GEM_STUB_LOG") / $fl / $cwd / $(tr '\n' ' ' < "$GEM_STUB_LOG.ls")"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model gemini-4-carbon-high - 2>&1)"
 grep -q 'model=gemini-4-carbon-high' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'GEMINI-OK: evaluate by gemini-4-carbon-high' \
   && [ -n "$(ls "$GP/.claude/harness/gemini/")" ] && ! grep -q '\.claude' "$GEM_STUB_LOG.ls" && ! grep -q -- '-evaluate.md' "$GEM_STUB_LOG.ls" \
@@ -586,13 +586,13 @@ There is no required number of findings and no expectation that changes are need
 Give your overall view, supporting evidence, and material uncertainties. Recommend action only where the evidence warrants it. Do not modify the project."
 got_a="$(cat "$GEM_STUB_LOG.prompt")"
 [ "${got_a#"$exp_a"}" != "$got_a" ] && printf '%s' "$got_a" | grep -q 'sub/results.txt — latest run' && grep -qx results.txt "$GEM_STUB_LOG.ls" \
-  && rf="$GP/$(printf '%s' "$R" | sed -n 's/^GEMINI-OK: ask by gemini-4-neon-xhigh, 2 lines, saved to //p')" && [ -f "$rf" ] && grep -qx 'NEON ASSESSMENT: keep the current approach.' "$rf" && ! printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
+  && rf="$GP/$(printf '%s' "$R" | sed -n 's/^GEMINI-OK: ask by gemini-4-neon-high, 2 lines, saved to //; s/ (tokens: .*//p')" && [ -f "$rf" ] && grep -qx 'NEON ASSESSMENT: keep the current approach.' "$rf" && ! printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
   && ! printf '%s' "$got_a" | grep -qiE 'improve|what should|suggest changes' \
   && pass "T40v gemini-ask sends the fixed neutral question prompt (no request for changes) with context, on a repo copy, response saved unedited to a report file" || fail "T40v: $R / $got_a"
 NR="$SANDBOX/t40norepo"; mkdir -p "$NR"; echo x > "$NR/stray"
 R="$(cd "$NR" && echo 'a general question' | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-ask - 2>&1)"
 R2="$(cd "$NR" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
-printf '%s' "$R" | grep -q "GEMINI-OK: ask by gemini-4-neon-xhigh, 2 lines, saved to $CFG/harness/gemini/" && ! grep -q stray "$GEM_STUB_LOG.ls" && grep -q 'No repository is attached' "$GEM_STUB_LOG.prompt" && [ "$rc2" = 1 ] \
+printf '%s' "$R" | grep -q "GEMINI-OK: ask by gemini-4-neon-high, 2 lines, saved to $CFG/harness/gemini/" && ! grep -q stray "$GEM_STUB_LOG.ls" && grep -q 'No repository is attached' "$GEM_STUB_LOG.prompt" && [ "$rc2" = 1 ] \
   && pass "T40w outside a repo, gemini-ask runs in an empty directory (nothing copied, report under the harness dir) and gemini-evaluate refuses" || fail "T40w: $R / $(cat "$GEM_STUB_LOG.ls") / rc2=$rc2 $R2"
 f="$REPO/skills/gemini-ask/SKILL.md"
 grep -qx 'disable-model-invocation: true' "$f" && grep -q 'Do not reproduce, paraphrase or summarise it' "$f" && grep -q 'Equal standing' "$f" && grep -q 'Keep disagreements visible' "$f" && grep -q 'Then stop' "$f" \

@@ -277,6 +277,7 @@ ${extra}"
   rm -rf "${ws}"
   local status resp err
   status="$(jq -r '.status // empty' "${out}" 2>/dev/null)"; resp="$(jq -r '.response // empty' "${out}" 2>/dev/null)"; err="$(jq -r '.error // empty' "${out}" 2>/dev/null)"
+  local usage; usage="$(jq -r '.usage // empty | "tokens: \(.input_tokens // 0) in, \(.thinking_tokens // 0) thinking, \(.output_tokens // 0) out (\(.total_tokens // 0) total)"' "${out}" 2>/dev/null)"
   if [ "${rc}" -ne 0 ] || [ "${status}" != "SUCCESS" ] || [ -z "${resp}" ]; then
     echo "GEMINI-FAILED (${model}, exit ${rc}, status ${status:-none}): $(printf '%s' "${err}" | head -n 4 | tr '\n' ' ') $(tail -n 3 "${out}.err" 2>/dev/null | tr '\n' ' ')"
     [ "${rc}" -eq 124 ] && echo "(timed out after ${gtime}s; raise HARNESS_GEMINI_TIMEOUT for very large repositories)"
@@ -288,12 +289,12 @@ ${extra}"
   [ -f "${rdir}/.gitignore" ] || printf '# Gemini reports are local working notes; never committed.\n*\n' > "${rdir}/.gitignore"
   local rep; rep="${rdir}/$(date '+%Y%m%d-%H%M%S')-${kind}.md"; [ -e "${rep}" ] && rep="${rep%.md}-$$.md"
   { echo "# Gemini ${kind} — ${model} via Antigravity CLI"
-    echo; echo "$(date '+%Y-%m-%d %H:%M') · ran read-only on a disposable copy of ${root:-no repository} · text below is Gemini's, unedited"
+    echo; echo "$(date '+%Y-%m-%d %H:%M') · ran read-only on a disposable copy of ${root:-no repository}${usage:+ · ${usage}} · text below is Gemini's, unedited"
     echo; echo "---"; echo; printf '%s\n' "${resp}"
     echo; echo "---"; echo; echo "## Prompt as sent"; echo; echo '````'; printf '%s\n' "${prompt}"; echo '````'
   } > "${rep}"
   local shown="${rep}"; [ -n "${root}" ] && shown="${rep#"${root}"/}"
-  echo "GEMINI-OK: ${kind} by ${model}, $(printf '%s\n' "${resp}" | wc -l | tr -d ' ') lines, saved to ${shown}"
+  echo "GEMINI-OK: ${kind} by ${model}, $(printf '%s\n' "${resp}" | wc -l | tr -d ' ') lines, saved to ${shown}${usage:+ (${usage})}"
   grep -i -E 'denied|not allowed|permission' "${out}.err" 2>/dev/null | head -5 | awk '{print "agy notice: " $0}'
   rm -f "${out}" "${out}.err"
 }

@@ -132,7 +132,7 @@ edits, and `--mode plan` would turn the prompt into a planning request, so neith
 Gemini's answer is saved unedited to `.claude/harness/gemini/<timestamp>-evaluate.md` with the prompt as sent.
 Claude replies with the path and stops. It never opens the report (no tokens spent on it, no chance to alter it):
 no rebuttal, no summary, no fixes until you ask. Reports are git-ignored (the folder carries its own `.gitignore`) and are left out of
-the copy Gemini works on, so they are never committed and cannot anchor a new run. The default slug is `gemini-4-neon-xhigh` (`config/gemini-model`; `agy models` lists the others, and an unknown
+the copy Gemini works on, so they are never committed and cannot anchor a new run. The default slug is `gemini-4-neon-high` (`config/gemini-model`; `agy models` lists the others, and an unknown
 slug fails instead of silently falling back). Requires `agy` on PATH and signed in, and `jq`.
 
 For a narrower question, `/gemini-ask <subject>` sends one specific subject (a module, a design choice, a proposal

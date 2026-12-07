@@ -12,7 +12,7 @@ The operator typed `/gemini-evaluate`. This skill is never started on your own j
 Arguments: `$ARGUMENTS`
 
 ## 1. Purpose
-If the arguments state the intended purpose, use it verbatim. Otherwise write one neutral paragraph describing what this repository is meant to do, taken from its own README/docs (what it claims to do and for whom), not your opinion of how well it does it. A `--model <slug>` argument selects the model (a slug from `agy models`); otherwise the default in `~/.claude/harness/gemini-model` is used (Gemini 4 Neon, xhigh).
+If the arguments state the intended purpose, use it verbatim. Otherwise write one neutral paragraph describing what this repository is meant to do, taken from its own README/docs (what it claims to do and for whom), not your opinion of how well it does it. A `--model <slug>` argument selects the model (a slug from `agy models`); otherwise the default in `~/.claude/harness/gemini-model` is used (Gemini 4 Neon, high).
 
 ## 2. Evidence locations
 List the paths, relative to the repository root, of evidence that already exists in the repo: test suites and how they are run, benchmark or result files, logs, reports. Paths and one-line labels only; no conclusions, no characterisation of what they show. Gemini works on a copy that leaves out git-ignored files: if key evidence is git-ignored, tell the operator in one line before running. Do not run, generate or edit anything to produce new evidence unless the operator asked for it.
