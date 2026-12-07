@@ -564,7 +564,8 @@ grep -q 'model=gemini-4-neon-xhigh format=json' "$GEM_STUB_LOG" && printf '%s' "
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate --model gemini-4-carbon-high - 2>&1)"
 grep -q 'model=gemini-4-carbon-high' "$GEM_STUB_LOG" && printf '%s' "$R" | grep -q 'GEMINI-OK: evaluate by gemini-4-carbon-high' \
   && [ -n "$(ls "$GP/.claude/harness/gemini/")" ] && ! grep -q '\.claude' "$GEM_STUB_LOG.ls" && ! grep -q -- '-evaluate.md' "$GEM_STUB_LOG.ls" \
-  && pass "T40r --model overrides the default Gemini slug; earlier Gemini reports are not in Gemini's copy" || fail "T40r: $R"
+  && [ -z "$(git -C "$GP" status --porcelain -- .claude)" ] \
+  && pass "T40r --model overrides the default Gemini slug; earlier Gemini reports are not in Gemini's copy and are git-ignored (never committed)" || fail "T40r: $R"
 R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" GEM_STUB_WRITE=1 CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"
 [ "$(cat "$GP/f.txt")" = a ] && [ -z "$(git -C "$GP" status --porcelain -- f.txt)" ] && printf '%s' "$R" | grep -q 'GEMINI-OK' \
   && pass "T40s an agy run that edits files changes only the disposable copy, never the project" || fail "T40s project modified: $(cat "$GP/f.txt")"

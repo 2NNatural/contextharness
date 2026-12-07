@@ -285,6 +285,7 @@ ${extra}"
   fi
   local rdir="${H_DIR}/gemini"; [ -n "${root}" ] && rdir="${root}/.claude/harness/gemini"
   mkdir -p "${rdir}" || { echo "harness: cannot create ${rdir}" >&2; rm -f "${out}" "${out}.err"; exit 1; }
+  [ -f "${rdir}/.gitignore" ] || printf '# Gemini reports are local working notes; never committed.\n*\n' > "${rdir}/.gitignore"
   local rep; rep="${rdir}/$(date '+%Y%m%d-%H%M%S')-${kind}.md"; [ -e "${rep}" ] && rep="${rep%.md}-$$.md"
   { echo "# Gemini ${kind} — ${model} via Antigravity CLI"
     echo; echo "$(date '+%Y-%m-%d %H:%M') · ran read-only on a disposable copy of ${root:-no repository} · text below is Gemini's, unedited"
