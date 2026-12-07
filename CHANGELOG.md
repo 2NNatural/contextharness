@@ -4,7 +4,8 @@
 
 - `skills/gemini-evaluate/`: manual-only skill (`disable-model-invocation: true`; never auto-triggered, unlike the Codex second opinion). Claude states the repo's intended purpose and the locations of existing evidence, runs `harness gemini-evaluate`, returns Gemini's assessment verbatim and attributed, then stops.
 - `harness gemini-evaluate [--model <slug>] <purpose-file> [evidence-file]`: sends the fixed neutral evaluation prompt through the Antigravity CLI (`agy -p --model <slug> --output-format json --disable-slash-commands`, per the official CLI reference and headless docs) in a disposable copy of the repository, and fails on any status other than SUCCESS. The copy is the read-only guarantee: headless agy defaults to auto mode (workspace edits auto-approved) and `--mode plan` prepends `/plan` to the prompt. Default slug `gemini-4-neon-xhigh`, kept only in `config/gemini-model` (installed to `~/.claude/harness/gemini-model`).
-- Tests T40p–u; T42a/T42b no longer count or require core listing for manual-only skills (they are not loaded into context).
+- `skills/gemini-ask/` and `harness gemini-ask [--model <slug>] <question-file> [context-file]`: manual-only, scoped counterpart. The same runner wraps one specific question in a fixed neutral prompt that asks for an assessment, not for changes. Claude gives Gemini facts and locations but not its own view, relays the answer verbatim, then responds to it as a peer, with disagreements kept visible and no edits. Outside a git repository it runs in an empty directory; `gemini-evaluate` refuses there.
+- Tests T40p–x; T42a/T42b no longer count or require core listing for manual-only skills (they are not loaded into context).
 
 ## Unreleased — self-compact mod, report discipline
 

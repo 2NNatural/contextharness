@@ -76,7 +76,7 @@ orchestrator — your strongest model; holds decisions and summaries, not file d
    ├─ agents     scout (haiku, read) · executor (sonnet, write) · verifier (sonnet, break it)
    │             architect (opus, design/review) · oracle (top model, huge context)
    ├─ skills     plan · verify · review · audit · learn · parallel · routing-refresh   (loaded on demand)
-   │             gemini-evaluate   (manual only: /gemini-evaluate)
+   │             gemini-evaluate · gemini-ask   (manual only)
    └─ hooks      journal · stop-gate · session-state · destructive-guard · context-meter
                  (run every time, whether or not the model remembers the rules)
 ```
@@ -115,6 +115,7 @@ being trusted, is not run automatically, and only the operator can re-trust it.
 ~/.claude/scripts/harness undo            # checkpoints taken at session start
 ~/.claude/scripts/harness review-snapshot # id of the working tree (incl. untracked) before a code review round; `diff <id>` = delta
 ~/.claude/scripts/harness gemini-evaluate <purpose-file> [evidence-file]  # used by /gemini-evaluate
+~/.claude/scripts/harness gemini-ask <question-file> [context-file]       # used by /gemini-ask
 ~/.claude/scripts/harness off             # kill switch (harness on to restore)
 ```
 
@@ -131,6 +132,14 @@ edits, and `--mode plan` would turn the prompt into a planning request, so neith
 The answer comes back verbatim, labelled as Gemini's, and Claude stops: no rebuttal, no summary, no fixes until you
 ask. The default slug is `gemini-4-neon-xhigh` (`config/gemini-model`; `agy models` lists the others, and an unknown
 slug fails instead of silently falling back). Requires `agy` on PATH and signed in, and `jq`.
+
+For a narrower question, `/gemini-ask <subject>` sends one specific subject (a module, a design choice, a proposal
+next to the current state) through the same read-only path, wrapped in a fixed prompt with the same tone: assess it
+on the evidence, hold the current approach and any alternative to the same standard, no expectation of change.
+Claude passes along facts and file locations but not its own view, so Gemini's answer is independent. You get
+Gemini's reply verbatim first. Then Claude responds to it as a peer: where it agrees, where it disagrees and on
+what evidence, and what neither can tell. Disagreements stay visible rather than being merged into a consensus.
+Nothing is changed until you decide. Outside a git repository `/gemini-ask` runs with no files attached.
 
 ## Model routing
 
@@ -218,7 +227,7 @@ found.
 | `core/CORE.md` | Single source of truth: rules shared by Claude Code and Codex |
 | `core/CLAUDE.md` · `core/CODEX.md` | Short Claude-only and Codex-only addenda; the installer builds each block as core + addendum |
 | `agents/` | scout, executor, verifier, architect, oracle |
-| `skills/` | plan, verify, review, audit (+ `STANDARD.md`), learn, parallel, routing-refresh, gemini-evaluate (manual only) |
+| `skills/` | plan, verify, review, audit (+ `STANDARD.md`), learn, parallel, routing-refresh, gemini-evaluate and gemini-ask (manual only) |
 | `hooks/` | the six hooks and their shared library |
 | `scripts/harness` | the CLI · `scripts/codex-refresh.sh` Codex CLI/broker refresh |
 | `config/codex-tiers` | Codex model/effort table |

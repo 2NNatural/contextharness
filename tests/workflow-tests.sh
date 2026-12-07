@@ -569,6 +569,30 @@ R="$(cd "$GP" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "
 R2="$(cd "$GP" && echo purpose | PATH="/usr/bin:/bin" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
 [ "$rc" = 6 ] && printf '%s' "$R" | grep -q 'GEMINI-FAILED (bogus, exit 1, status ERROR): invalid model selection' && printf '%s' "$R" | grep -q 'agy models' && [ "$rc2" = 4 ] && printf '%s' "$R2" | grep -q GEMINI-UNAVAILABLE \
   && pass "T40t an unknown slug or missing agy is reported as such (no evaluation substituted)" || fail "T40t rc=$rc [$R] rc2=$rc2 [$R2]"
+printf 'the retry logic in sub/' > "$SANDBOX/t40.q"; echo "sub/results.txt — latest run" > "$SANDBOX/t40.ctx"
+R="$(cd "$GP" && PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-ask "$SANDBOX/t40.q" "$SANDBOX/t40.ctx" 2>&1)"
+exp_a="Give your independent assessment of the following: the retry logic in sub/
+
+Examine the relevant code, tests, results, and other available evidence directly. Explain what the evidence supports, what it contradicts, and what cannot be determined.
+
+Assess how well the current approach serves its purpose relative to the complexity it introduces, and hold any alternative you consider to the same test.
+
+There is no required number of findings and no expectation that changes are needed. Apply the same evidentiary standard to keeping the current approach and changing it.
+
+Give your overall view, supporting evidence, and material uncertainties. Recommend action only where the evidence warrants it. Do not modify the project."
+got_a="$(cat "$GEM_STUB_LOG.prompt")"
+[ "${got_a#"$exp_a"}" != "$got_a" ] && printf '%s' "$got_a" | grep -q 'sub/results.txt — latest run' && grep -qx results.txt "$GEM_STUB_LOG.ls" \
+  && printf '%s' "$R" | grep -q '=== Gemini response — gemini-4-neon-xhigh' && printf '%s' "$R" | grep -q 'NEON ASSESSMENT' \
+  && ! printf '%s' "$got_a" | grep -qiE 'improve|what should|suggest changes' \
+  && pass "T40v gemini-ask sends the fixed neutral question prompt (no request for changes) with context, on a repo copy, response attributed and unedited" || fail "T40v: $R / $got_a"
+NR="$SANDBOX/t40norepo"; mkdir -p "$NR"; echo x > "$NR/stray"
+R="$(cd "$NR" && echo 'a general question' | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-ask - 2>&1)"
+R2="$(cd "$NR" && echo purpose | PATH="$GS:$PATH" CLAUDE_CONFIG_DIR="$CFG" bash "$CLI" gemini-evaluate - 2>&1)"; rc2=$?
+printf '%s' "$R" | grep -q 'NEON ASSESSMENT' && ! grep -q stray "$GEM_STUB_LOG.ls" && grep -q 'No repository is attached' "$GEM_STUB_LOG.prompt" && [ "$rc2" = 1 ] \
+  && pass "T40w outside a repo, gemini-ask runs in an empty directory (nothing copied) and gemini-evaluate refuses" || fail "T40w: $R / $(cat "$GEM_STUB_LOG.ls") / rc2=$rc2 $R2"
+f="$REPO/skills/gemini-ask/SKILL.md"
+grep -qx 'disable-model-invocation: true' "$f" && grep -q 'exactly as printed' "$f" && grep -q 'Equal standing' "$f" && grep -q 'Keep disagreements visible' "$f" && grep -q 'Then stop' "$f" \
+  && pass "T40x /gemini-ask is manual-only, relays Gemini verbatim, then engages as a peer with disagreements kept visible, and stops" || fail "T40x gemini-ask skill contract"
 f="$REPO/skills/gemini-evaluate/SKILL.md"
 grep -qx 'disable-model-invocation: true' "$f" && grep -q 'unedited' "$f" && grep -q 'Then stop' "$f" \
   && ! grep -rn 'gemini-4-neon' "$REPO/core" "$REPO/skills" "$REPO/agents" "$REPO/scripts" >/dev/null 2>&1 \
