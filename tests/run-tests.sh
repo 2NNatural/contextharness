@@ -61,16 +61,19 @@ symlinks_supported() {
 # Capability probe: is jq available for the settings.json merge tests?
 jq_available() { command -v jq >/dev/null 2>&1; }
 
-# Detect whether chmod 000 actually blocks reads for the current user.
-# On NTFS (including via Git Bash/MSYS), chmod 000 does not enforce
-# unreadability, which would otherwise make T14 a false fail.
+# Detect whether chmod 000 makes a file look unreadable, either by blocking
+# reads or by clearing its mode bits (install.sh checks both, so root, which
+# can read anything, still sees mode 000). On NTFS (including via Git
+# Bash/MSYS), chmod 000 does neither, which would make T14 a false fail.
 chmod_000_enforced() {
-  local probe_file ok
+  local probe_file ok mode
   probe_file="$(mktemp)"
   printf 'x' > "${probe_file}"
   chmod 000 "${probe_file}"
   ok=1
   cat "${probe_file}" >/dev/null 2>&1 || ok=0
+  mode="$(stat -c '%a' "${probe_file}" 2>/dev/null || stat -f '%Lp' "${probe_file}" 2>/dev/null)"
+  case "${mode}" in 0|00|000|0000) ok=0 ;; esac
   chmod 644 "${probe_file}"
   rm -f "${probe_file}"
   return "${ok}"

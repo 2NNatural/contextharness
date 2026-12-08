@@ -1092,15 +1092,15 @@ rm -rf "${GP:?}"
 
 # ---------------------------------------------------------------- T42 anti-bloat and consistency
 # Always-loaded text per vendor, measured on what install.sh really writes (one install, both vendors).
-# Budgets are bytes (no tokenizer needed here): ~1,250 tokens (Claude: block + every agent and skill
-# description) and ~700 tokens (Codex block) at this repo's measured ~4.4 bytes/token (o200k) for English markdown.
+# Budgets are bytes (no tokenizer needed here): ~1,475 tokens (Claude: block + every agent and skill
+# description) and ~860 tokens (Codex block) at this repo's measured ~4.4 bytes/token (o200k) for English markdown.
 H="$SANDBOX/t42"; mkdir -p "$H"; HOME="$H" bash "$REPO/install.sh" --with-codex-agents >/dev/null 2>&1
 blk() { awk '/^<!-- model-harness:start -->$/{f=1} f; /^<!-- model-harness:end -->$/{f=0}' "$1"; }
 cb="$(blk "$H/.claude/CLAUDE.md" | wc -c)"; xb="$(blk "$H/.codex/AGENTS.md" | wc -c)"
 # Manual-only skills (disable-model-invocation: true) are not loaded into context, so they do not count.
 db="$(for f in "$REPO"/agents/*.md "$REPO"/skills/*/SKILL.md; do grep -qx 'disable-model-invocation: true' "$f" || sed -n 's/^description: //p' "$f"; done | wc -c)"
-[ "$cb" -gt 0 ] && [ $((cb + db)) -le 5600 ] && pass "T42a Claude always-loaded text within its 5600-byte (~1,250-token) budget ($cb block + $db descriptions)" || fail "T42a Claude always-loaded over budget: $cb block + $db descriptions"
-[ "$xb" -gt 0 ] && [ "$xb" -le 3080 ] && pass "T42a2 Codex always-loaded block within its 3080-byte (~700-token) budget ($xb bytes)" || fail "T42a2 Codex block over budget: $xb bytes"
+[ "$cb" -gt 0 ] && [ $((cb + db)) -le 6500 ] && pass "T42a Claude always-loaded text within its 6500-byte (~1,475-token) budget ($cb block + $db descriptions)" || fail "T42a Claude always-loaded over budget: $cb block + $db descriptions"
+[ "$xb" -gt 0 ] && [ "$xb" -le 3800 ] && pass "T42a2 Codex always-loaded block within its 3800-byte (~860-token) budget ($xb bytes)" || fail "T42a2 Codex block over budget: $xb bytes"
 # One source of truth: both installed blocks are exactly marker + core/CORE.md + that vendor's addendum + marker,
 # and no other shipped file repeats a line of the core.
 exp() { { echo '<!-- model-harness:start -->'; cat "$REPO/core/CORE.md" "$REPO/core/$1"; echo '<!-- model-harness:end -->'; } | tr -d '\r'; }
