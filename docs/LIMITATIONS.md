@@ -85,170 +85,45 @@
   `harness untrust-verify`.
 
 **Safety hooks are tripwires, not a sandbox**
-- `destructive-guard` matches the leading words of shell commands. Indirection
-  defeats them: a wrapper script with an innocent name, `eval`, a Makefile target called
-  `ship`, or an MCP tool that deploys. Tools exposed through MCP servers (merging a PR,
-  sending email) are covered by Claude Code's own permission prompts, not by these hooks.
-- `destructive-guard` reads Bash commands with a shell-word tokenizer (quotes, backslash
-  escapes, line continuations, here-documents, `$( )` and backticks) and judges whole
-  words. It looks through `sudo`, `env`, `time`, `nohup`, `command`, `exec`, `nice`,
-  `timeout`, `busybox` and reads the strings of `bash -c`, `eval`, `trap`, `watch`, `su -c`,
-  `cmd /c` and `powershell -c` as commands. A verb reached through `xargs`, `parallel`,
-  `find -exec/-delete`, `ssh`/`docker`/`wsl`/…, or a shell reading commands from stdin
-  (`bash <<EOF`, `… | sh`) is blocked whenever a delete verb appears anywhere in that
-  command. Anything else is not seen: a script file, a shell function or alias, a
-  Makefile target, python's `os.remove`, git aliases.
-- A word that is not a literal path after tokenizing is unresolvable and blocks: `$VAR`
-  (unless assigned exactly once, literally, earlier in the command; a second assignment,
-  `+=`, `unset`, `read`, a loop variable or a non-literal value makes it unresolvable),
-  `$( )`, backticks, `{a,b}` / `{}` brace forms, `%VAR%` in cmd strings, `~user`.
-- `destructive-guard` follows `cd`/`pushd` to literal directories. After `cd <dir> &&`
-  the rest is judged in that directory only; after `;`, `||`, `|` or `&` relative
-  targets must be disposable from both directories. A `cd` whose target it cannot read
-  makes later relative targets unprovable (`$VAR`, `$(…)`, `cd -`, any relative `cd` after
-  a non-empty `CDPATH` set earlier in the command). A leading
-  `cd "$(git rev-parse --show-toplevel)"` resolves to the repository root. A `cd` inside a
-  `bash -c` / `eval` / `cmd /c` string is never followed: relative targets after it block.
-  A `CDPATH` already exported in the environment is not considered.
-- `destructive-guard` treats git-ignored files as disposable build output, except files
-  named like credentials (`.env*`, keys, `credentials`, `secrets.*`), also when they sit
-  inside an ignored directory. A directory target is never disposable when it is, holds
-  or sits above a `.git` (repository history, unpushed commits, stashes), when it holds a
-  credential-named file (tracked or not), or when the scan cannot see all of it (more
-  than 20,000 entries). The scan does not look inside `node_modules`, `.venv` or `venv`.
-  Files marked assume-unchanged or skip-worktree are never "clean". Ignored local data
-  that is not named like a credential (databases, caches with value) can still be
-  deleted. Known gaps in the credential names (SECRET_RE is shared with journal and
-  unchanged): `*.key`, `*.pfx`, `.git-credentials` and similar are not recognised.
-- `destructive-guard` canonicalises every target before judging it: backslashes,
-  `C:/`, `/c/`, letter case (lower-cased on Windows), `..`, 8.3 short names, symlinks and
-  junctions (through `cd -P` on the deepest existing ancestor; relative paths are joined
-  onto the payload's `cwd`). Scratch needs BOTH the spelled path and the resolved path to
-  be strictly below a temp root; a root itself, `/`, a drive root, `<TEMP>/claude` and the
-  per-project/per-session directories under it are never scratch. It refuses (blocks)
-  what it cannot resolve: `\\?\` and UNC paths, drive-relative `C:foo`, other `:` forms
-  (alternate data streams, PowerShell drives), `~user`, a short name that does not exist,
-  brace lists, and any Windows-form path where `cygpath` is missing. On Windows a target
-  spelled in a different letter case than the file on disk is never "clean tracked"
-  (git cannot match it), so it is blocked unless it is scratch. Globs are expanded in the
-  command's directory (case-insensitively on Windows) and every match is judged; more
-  than 100 matches block. Brace expansion is not expanded.
-- Files the session created with the Write tool may be deleted again while unchanged.
-  The ledger (`~/.claude/harness/state/<session>/created.jsonl`, written by `journal`)
-  relies on the PostToolUse `tool_response.type == "create"` field of the Write tool; if a
-  Claude Code build does not send it, nothing is ledgered (fails closed). Files created
-  by shell commands are never ledgered. The ledger lives in the harness state directory,
-  so anything that can write there (a shell command, see below) can forge entries.
-- Quoted text is data: a delete verb that appears only as an argument (`grep -rn "rm -rf x"`,
-  `echo rm`, a commit message) or inside a here-document body for a non-shell command
-  does not arm the guard. A quoted or backslashed command word still counts (`"rm" x`,
-  `\rm x`, `rm.exe`, `/usr/bin/rm`). Paths with trailing dots or spaces are judged as the
-  file Windows opens (`x.txt.` is `x.txt`). `mv` judges every source, and an existing
-  destination file that would be overwritten (also with `-t`/`--target-directory`).
-- In `<TEMP>/claude`, only what is strictly below THIS session's
-  `<project>/<session>/scratchpad/` is scratch. The scratchpad directory itself, task
-  output next to it and other sessions' scratchpads are not.
-- The inline override is honoured only as a leading assignment of the one simple command
-  it prefixes (`HARNESS_ALLOW_DESTRUCTIVE=1 rm x`, main thread only); a comment, an `echo`
-  or an `export` does not count.
-- `git clean`: global options are parsed (`-C`, `-c`, `--no-pager`, `-P`, `-p` …); an unknown
-  one, `--git-dir`/`--work-tree` or a non-literal word blocks. Only
-  `-n --dry-run -d -x -X -q -f/--force -e <pat>` and literal pathspecs are accepted; `-ff`,
-  `-i` and anything else block. A dry run is allowed. A real clean is first dry-run by the
-  guard (`git clean -n` with the same flags) and every path it would remove is judged; a
-  file created between that dry run and the real clean is not seen. `git rm` is judged
-  like `rm` in both tools (`--cached` and `-n` are allowed); a quoted pathspec glob blocks.
-- PowerShell tool: Remove-Item/ri/rm/rmdir/rd/del/erase, Move-Item/mi/move/mv,
-  Clear-Content/clc (also as `name.exe` or a full path, after `&` or `.`), `cmd /c …`,
-  `[IO.File]::Delete` and `[IO.Directory]::Delete` with a literal first argument,
-  `git clean` and `git rm`. Targets are positionals, `-Path`/`-LiteralPath`/`-Destination`
-  values and comma lists (quoted elements are separate targets); `-WhatIf` allows.
-  Pipeline input into a verb, `$variables` (including `$env:TEMP`), `(…)`
-  sub-expressions, `Invoke-Expression`/`Start-Process`/nested shells, and a verb word used
-  as an argument block. `Set-Location`/`cd` to a literal path is followed. It is not a
-  PowerShell parser: aliases defined by the user, splatting and .NET calls other than the
-  two above are not seen. The PowerShell payload shape (`tool_input.command`) is assumed
-  to match Bash; `tests/live-hooks.sh` reports whether it was confirmed live.
-- Backstop: the raw command is normalised (quotes, backslashes, carets, PowerShell
-  backticks, line continuations, `$IFS`, `${…}` and `$NAME` removed; CRLF read as LF) and
-  its delete verbs are counted. Every verb must be accounted for by the scan: judged as a
-  real command with resolved targets, or recognised as data (an argument of a known
-  non-executing command such as `grep`, `echo`, `printf`, `git commit -m`, `Select-String`,
-  `Write-Output`; a comment; a here-document or here-string fed to a non-interpreter; an
-  assignment value; a redirection target). Anything else is denied, so a verb that only
-  appears as an argument of an unknown command (`strace "rm" f`, `gh … --title "rm x"` is
-  allowed because `gh` is listed as non-executing) or of anything that runs its input
-  (`… | sh`, `… | at`, `… | xargs`) blocks. A command word that is not a literal (`$x`,
-  `"$x"`, `$(…)`, `` `…` ``, `$COMSPEC`) blocks whenever any delete verb is visible in the
-  command. With no visible verb a dynamic command word (`$PYTHON script.py`) is allowed.
-  The counted set in Bash is main's verbs plus a few unambiguous ones (rm, rmdir, unlink,
-  shred, del, erase, rd, mv, ri, Remove-Item, `git … clean`); prose words such as "move",
-  "rename" or "clean" alone are not counted there (they are in PowerShell).
-- `-EncodedCommand` (and `-e`, `-ec`, `-enc` …) for `powershell`/`pwsh` is always denied;
-  a PowerShell script file (`powershell -File x.ps1`, `.\x.ps1`) is not seen, like a Bash
-  script file.
-- If awk is missing or broken, the guard cannot tokenize and denies every command with a
-  visible delete verb (fail closed). Only a missing jq, an unparseable payload or a
-  missing harness-lib.sh still let commands through (documented above, T32j).
-- Git state is read once per repository per call (file targets are looked up in that
-  index without starting a process). Caps and hook timeout: see the size and onFailure
-  notes below.
-- Repositories inside `node_modules`: a `.git` directly in `node_modules/<pkg>` or
-  `node_modules/@scope/<pkg>` blocks the delete; credential files inside `node_modules`
-  are not looked for.
-- Known limits of `destructive-guard` (final review):
-  - A payload jq cannot parse (e.g. a lone `\ud800` surrogate escape in the command) is allowed (fail-open, as on main).
-  - Not recognised as deleters: `rsync --delete` / `--del` / `--delete-after` / `--delete-before` / `--remove-sent-files`, `zip --move`, abbreviated long options such as `tar --remo`, `gio remove` / `gio move`, bare `rimraf`, `rclone move` / `moveto` / `sync`, `gsutil rsync -d`.
-  - `man -H<program>` (program attached to the option) is not recognised as running a program.
-  - A command of roughly 30–64 KB containing a delete verb can take 8–14 s to judge (denied after 20 s); over 64 KB with a verb it is denied without analysis. A verb with no visible spelling (e.g. `$'\x72m'`) counts as "no visible verb" at any size.
-  - A clean tracked file spelled with `..` (`rm ../other/file`) is denied by design.
-  - A guard registration written with a different path spelling (e.g. `C:/old/…`) is not recognised by the installer upgrade, so a second entry is added.
-- Overwrite tools are NOT guarded: `cp` / `cp -f`, `install`, `ln -sf`, `dd of=`,
-  `sed -i`, `perl -i`, `rsync` / `rsync --delete`, `truncate`, `curl -o`, `wget -O`, `tee`,
-  `>` / `>>` redirection (also inside `cmd /c`), `cmd copy` / `xcopy` / `type nul >`,
-  `Copy-Item -Force`, `Out-File`, `Set-Content` via `>`, `Clear-Item`,
-  `[IO.File]::WriteAllText` / `Copy` / `Replace`, and deletes through other languages
-  (`python -c "os.remove(…)"`, `node -e "fs.unlinkSync(…)"`), package scripts
-  (`npm run …`, `make clean`) and decoded payloads with no visible verb
-  (`echo cm0gZgo= | base64 -d | sh`, `echo 'f mr' | rev | sh`: the pipeline into `sh` is
-  only denied when a verb is visible). Move-type deleters ARE judged on their sources:
-  `tar --remove-files`, `zip -m`, `7z a -sdel`, `rsync --remove-source-files`,
-  `robocopy /MOV /MOVE` (source) and `/MIR /PURGE` (destination), `trash`, `gio trash`,
-  `shred -u`.
-- "Inert" is per command and tight: a delete verb is data only as a plain operand of an
-  allow-listed command (echo, printf, grep, rg, man, which, git log/commit …) whose
-  instance has no option that runs a program (`rg --pre`, `fd -x/-X/--exec`, `man -P/-H`,
-  `sort --compress-program`, `git grep -O`, `git rebase -x`, `gh alias`), no
-  environment-assignment prefix holding a verb (any name: `GIT_EDITOR=`, `PAGER=`,
-  `LESSOPEN=` …), and (for git) no `-c` / `--config-env` / `git config` value holding a verb.
-  A standalone assignment holding a verb (`x="rm f"`) is data only while the variable is
-  never used afterwards (`echo $x` is then denied too). Package managers: `npm`/`yarn`/
-  `pnpm`/`bun` package-name subcommands (install, add, rm, update, ls …) are data; runners
-  (`exec`, `x`, `dlx`, `run`, `start`, `npx`, `bunx`) are denied when a delete program
-  (rm, rimraf, del-cli, shx, trash …) is among their words. `docker`/`podman rm`,
-  `rmi`, `volume rm` … are not file deletes (allowed); `docker run/exec … rm` is denied.
-  `aws s3 rm s3://…` / `gsutil rm gs://…` act on remote objects (allowed); local operands
-  of their `mv`/`rm` are judged. PowerShell `Remove-Item Env:/Function:/Alias:/Variable:`
-  is allowed (no files); registry and other drives stay unresolvable.
-- A command word that is a glob or brace pattern able to name a judged command
-  (`/bin/r?`, `r{m,}`, `/usr/bin/[r]m`) is denied.
-- Size: a command over 64 KB with any visible delete verb is denied without analysis;
-  more than 1,000 simple commands, more than 200 targets or 20 seconds of analysis is
-  denied as too-many-targets. The guard decides by itself well inside its 60-second hook
-  timeout.
-- `"onFailure": "block"` (install.sh registers it with the guard and a 60 s timeout; a
-  plain re-install adds both to an existing registration; `harness doctor` warns when
-  they are missing) makes a crashed or timed-out guard block the call. Claude Code
-  builds before 2.1.295 ignore the field and proceed on a hook timeout or crash. The
-  guard itself only ever exits 0 (allow) or 2 (deny): an unexpected internal error is
-  turned into 2 by an EXIT trap. This is inconsistent with what is guarded: an
-  `mv` / `Move-Item` / `git mv` destination that would be overwritten and `Set-Content` are
-  judged.
-- The inline override is not agent-proof: the main thread can type the leading
-  `HARNESS_ALLOW_DESTRUCTIVE=1` prefix itself. It is a tripwire for accidents.
-- `git worktree remove --force`, `git worktree prune`, `git checkout -- .`,
-  `git reset --hard`, `git restore` and `git stash drop` are not guarded, and neither is
-  truncation by redirection (`: > file`).
+- `destructive-guard` is a small accident tripwire (about 300 lines), not a security boundary.
+  It splits a Bash or PowerShell command on `; & && || |` and newlines, strips quotes, and
+  judges the first word of each segment (after `VAR=val`, `sudo`, `command`, `builtin`,
+  `env`, `cmd /c`). It does not catch disguised or indirect commands: `r''m`, `$'\x72m'`,
+  aliases, functions, `eval`, `bash -c` / `powershell -c` strings, `xargs`, `ssh`/`docker`,
+  scripts, Makefile targets, python's `os.remove`, git aliases, or an MCP tool that deploys
+  (those are covered by Claude Code's own permission prompts, not by this hook).
+- What it judges: `rm rmdir unlink shred`; `mv` (only when an existing destination would be
+  overwritten); `git clean -f` (unless the cwd is a scratch root); `git rm` (not `--cached`);
+  `find ... -delete` / `-exec rm`; and in PowerShell/cmd (case-insensitive) `Remove-Item rm
+  del erase ri rd rmdir` and `Move-Item move mv mi`. Not guarded: `cp -f`, `install`,
+  `ln -sf`, `dd of=`, redirection (`: > file`), `git reset --hard`, `git checkout -- .`,
+  `git restore`, `git stash drop`, `git worktree remove --force`, `sed -i`.
+- A target is safe when it does not exist; is strictly below a scratch root (`/tmp`,
+  `$TMPDIR`/`$TMP`/`$TEMP`, `$HARNESS_SCRATCHPAD_DIR`, this session's Claude scratchpad; the
+  root itself is not); is git-ignored; is git-tracked and unmodified (a directory: nothing
+  untracked or modified under it); or is in the session ledger (a file Claude created with
+  the Write tool this session and has not changed). Anything else, and any target that
+  cannot be resolved (`*`/`?`/`[` globs, `$VAR`, `$(...)`, backticks), is flagged; a glob is
+  fine when its literal directory is below a scratch root. A credential-named file (`.env`,
+  key files) outside a scratch root is flagged even when git-ignored or created this session. A repository root, `.git`, and a
+  file outside any git repository (and not in the ledger) are flagged.
+- Things it deliberately does not do: symlinks, junctions and 8.3 short names are not resolved; letter
+  case is folded on Windows; only the first 600 words of a command are read; a here-document
+  body, a comment and quoted text are data; `cd <literal>` is followed but a subshell is not
+  scoped; a `Remove-Item` fed only by a pipeline has no visible target and is not flagged.
+- Flagged commands: the main thread gets an Allow/Deny prompt (`ask`); a subagent, or the
+  main thread with `HARNESS_GUARD_NO_ASK=1`, is denied (exit 2). The operator can set
+  `HARNESS_ALLOW_DESTRUCTIVE=1` in the hook environment, or type it as a leading assignment
+  of one command (ignored for a subagent). The inline form is not agent-proof: the main
+  thread can type it itself. `HARNESS_GUARD_SCOPE=subagent` skips the main thread.
+- `"onFailure": "block"` (install.sh registers it with the guard and a 60 s timeout;
+  `harness doctor` warns when they are missing) makes a crashed or timed-out guard block the
+  call; Claude Code builds before 2.1.295 ignore the field and proceed. The guard has no
+  watchdog of its own, and a git repository so large that `git status` exceeds the timeout
+  is blocked, not allowed. Without `jq`, a command that names a delete verb is an ask (main
+  thread) or a deny (subagent): the guard cannot read the payload. Speed: a command that
+  names no delete verb is allowed before `jq` or `git` start (about one shell start); a
+  flagged-looking one costs a `jq` run plus one `git status` per repository.
 - No hook asks before deploys, publishes, infrastructure changes, force-pushes, pushes to main,
   destructive database commands or credential reads, or before `harness off` / re-trusting a
   verify recipe. The retired ask-hook that did this was removed; those lines are now only
@@ -262,7 +137,7 @@
 - "Read-only" agents (`scout`, `architect`, `oracle`, `verifier`) have no edit tool but do
   have a shell, so read-only is an instruction plus the guards, not an enforced boundary.
 - Real protection for production comes from the agent not holding production credentials.
-- All hooks fail open: without `jq` they do nothing. `harness doctor` reports this.
+- The workflow hooks fail open: without `jq` they do nothing (`harness doctor` reports this). `destructive-guard` is the exception: it is registered with `"onFailure": "block"`.
 
 **State and recovery**
 - `STATE.md` is written by the orchestrator because a rule tells it to. If it is never

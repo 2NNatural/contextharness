@@ -30,13 +30,11 @@ h_sid_v() {
   if ! shopt -q nocasematch && [[ $1 != *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]* ]]; then HSV="$1"
   else HSV="$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"; fi
 }
-h_sid_clean() { h_sid_v "$1"; printf '%s' "${HSV}"; }
 # h_lc_az_v <s> -> HLC = exactly what `printf '%s' <s> | tr 'A-Z' 'a-z'` prints (byte ranges in any locale).
 h_lc_az_v() {
   if h_ascii "$1"; then h_az_v "$1"; return 0; fi
   HLC="$(printf '%s' "$1" | tr 'A-Z' 'a-z'; printf x)"; HLC="${HLC%x}"
 }
-h_lc_az() { h_lc_az_v "$1"; printf '%s' "${HLC}"; }
 h_az_v() {   # ASCII only (callers check h_ascii, which also rules out nocasematch)
   HLC="$1"; HLC="${HLC//A/a}"; HLC="${HLC//B/b}"; HLC="${HLC//C/c}"; HLC="${HLC//D/d}"; HLC="${HLC//E/e}"; HLC="${HLC//F/f}"
   HLC="${HLC//G/g}"; HLC="${HLC//H/h}"; HLC="${HLC//I/i}"; HLC="${HLC//J/j}"; HLC="${HLC//K/k}"; HLC="${HLC//L/l}"; HLC="${HLC//M/m}"
@@ -62,8 +60,7 @@ h_ere_any() {
   fi
   printf '%s\n' "$2" | grep -Eq "$1"
 }
-# Credential file names (the copy in destructive-guard.sh is the reference; journal compares
-# against it).
+# Credential file names: journal never ledgers them (destructive-guard.sh reads the ledger).
 H_SECRET_RE='(^|/)(\.env(\.[A-Za-z0-9_-]+)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.pem|[^/]*\.p12|\.netrc|\.npmrc|\.pypirc|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|service-account[^/]*\.json)$'
 # journal's g flag: this command can create commits (commit/am/cherry-pick/revert/rebase/merge).
 H_G_RE='(^|[^A-Za-z0-9_./-])git([[:space:]]+-[Cc][[:space:]]+[^[:space:]]+|[[:space:]]+--?[A-Za-z-]+(=[^[:space:]]*)?)*[[:space:]]+(commit|am|cherry-pick|revert|rebase|merge)([[:space:]]|$)'
@@ -366,7 +363,7 @@ h_may_write() {
   h_ere_any "${H_WRITE_RE}" "${c}"
 }
 
-# --- Path canonicalisation (destructive-guard, journal's created-file ledger) ---------
+# --- Path canonicalisation (journal's created-file ledger, stop-gate; the guard reads the ledger via h_canon) ---
 # True on Git Bash / MSYS / Cygwin, where paths come in Windows and POSIX spellings.
 h_win() { case "${OSTYPE:-}" in msys*|cygwin*|win32*) return 0 ;; esac; return 1; }
 # h_lexnorm <absolute path> -> HL: "." and ".." resolved lexically, duplicate and trailing
@@ -601,79 +598,3 @@ h_recipe_status() {   # h_recipe_status <root> [recipe present at session start:
   else echo changed; fi
 }
 
-# ---------------------------------------------------------------------------------------
-# Guard decision log (S2). One JSONL line per armed-path verdict of destructive-guard in
-# ${H_DIR}/log/guard-decisions.jsonl (operator data: not a managed path, kept
-# by --uninstall). It can NEVER change a hook's exit code, stdout or stderr:
-# the body runs in a subshell with every stream silenced and `set +u`, and the function
-# always returns 0 (unwritable or missing dir, full disk, missing tools: all swallowed).
-# Process forks are slow on Windows (~0.1-0.3 s each), so the body keeps them to a handful
-# (subshell, sed, sha256, wc, jq): everything else is bash builtins.
-GUARD_LOG_MAX="${GUARD_LOG_MAX:-1048576}"   # rotate at 1 MiB (one generation: .1)
-h_now_ms() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then local t="${EPOCHREALTIME/[.,]/}"; printf '%s' "$((t / 1000))"; else printf '%s000' "$(date +%s)"; fi
-}
-# h_redact_re: sets HR_CI to the case-insensitive secret-name alternation (no forks; cached).
-h_redact_re() {
-  [ -z "${HR_CI:-}" ] || return 0
-  local names='(pass|pwd|secret|token|api[_-]?key|auth|bearer|cookie|private[_-]?key)' i c
-  HR_CI=""
-  for ((i=0; i<${#names}; i++)); do c="${names:i:1}"
-    case "$c" in [a-z]) HR_CI="${HR_CI}[${c}${c^^}]" ;; *) HR_CI="${HR_CI}${c}" ;; esac
-  done
-}
-# h_redact <text> [paths]: secret-looking material becomes *** (run BEFORE truncating).
-# "paths" skips the long-token rule (file names are not secrets).
-h_redact() {
-  h_redact_re
-  local lt="s#[A-Za-z0-9+/_=-]{32,}#***#g"; [ "${2:-}" = paths ] && lt="y/a/a/"
-  printf '%s' "$1" | sed -E \
-    -e "s#://[^/@[:space:]:]+:[^/@[:space:]]+@#://***:***@#g" \
-    -e "s#([A-Za-z0-9_.-]*${HR_CI}[A-Za-z0-9_.-]*)=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)#\1=***#g" \
-    -e "s#([Bb][Ee][Aa][Rr][Ee][Rr])[[:space:]]+[^[:space:]]+#\1 ***#g" \
-    -e "s#AKIA[0-9A-Z]{16}#***#g" \
-    -e "${lt}"
-}
-# h_guard_log <guard> <rule> <verdict> <sid> <cwd> <agent> <cmd> <targets (newline list)> <start>
-# <start> is the hook's EPOCHREALTIME at start (or any number: then the duration is 0).
-h_guard_log() {
-  (
-    set +u
-    local guard="$1" rule="$2" verdict="$3" sid="$4" cwd="$5" agent="$6" cmd="$7" targets="$8" t0="$9"
-    local dir="${H_DIR}/log" f c200 sha tg d root ts size lock ms=0 t1 t n
-    f="${dir}/guard-decisions.jsonl"
-    [ -d "${dir}" ] || mkdir -p "${dir}" || exit 0
-    # project root basename: nearest ancestor of cwd holding .git (pure bash, no fork)
-    d="${cwd//"${H_BSLASH}"//}"; root="${d%/}"
-    # (a path with no "/" left, such as "C:" or "x", would never shrink: stop when it does not)
-    while [ -n "${d}" ] && [ ! -e "${d}/.git" ]; do [[ "${d}" == */* ]] || { d=""; break; }; d="${d%/*}"; done
-    [ -z "${d}" ] || root="${d}"
-    root="${root##*/}"
-    # one sed for the command, one for the (up to 3) targets
-    c200="$(h_redact "${cmd:0:2000}")"; c200="${c200:0:200}"
-    tg=""; n=0
-    while IFS= read -r t; do [ -n "${t}" ] || continue; tg="${tg}${t:0:300}"$'\n'; n=$((n+1)); [ "${n}" -lt 3 ] || break; done <<<"${targets}"
-    tg="$(h_redact "${tg}" paths)"
-    read -r sha _ < <(printf '%s' "${cmd}" | { sha256sum 2>/dev/null || shasum -a 256; })
-    if [ -n "${EPOCHREALTIME:-}" ] && [[ "${t0}" == *[.,]* ]]; then
-      t1="${EPOCHREALTIME/[.,]/}"; ms=$(( (t1 - ${t0/[.,]/}) / 1000 ))
-    fi
-    TZ=UTC printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1
-    # rotate (non-waiting lock: a busy lock just skips rotation)
-    size=0; [ -f "${f}" ] && size="$(wc -c <"${f}")"
-    if [ "${size//[[:space:]]/}" -ge "${GUARD_LOG_MAX}" ] 2>/dev/null; then
-      lock="${f}.lock"
-      if mkdir "${lock}" 2>/dev/null; then
-        mv -f "${f}" "${f}.1" 2>/dev/null
-        rmdir "${lock}" 2>/dev/null
-      elif [ -n "$(find "${lock}" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "${lock}" 2>/dev/null   # stale lock from a crash
-      fi
-    fi
-    jq -cn --arg ts "${ts}" --arg root "${root}" --arg cwd "${cwd}" --arg sid "${sid}" --arg who "${agent:-main}" \
-      --arg guard "${guard}" --arg rule "${rule}" --arg verdict "${verdict}" --arg sha "${sha}" --arg cmd "${c200}" \
-      --arg tg "${tg}" --argjson ms "${ms}" \
-      '{ts:$ts,root:$root,cwd:$cwd,sid:$sid,who:$who,guard:$guard,rule:$rule,verdict:$verdict,cmd_sha256:$sha,cmd:$cmd,
-        targets:($tg | split("\n") | map(select(. != "")) | .[0:3]),ms:$ms}' >>"${f}"
-  ) >/dev/null 2>&1 </dev/null || true
-  return 0
-}

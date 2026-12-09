@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — destructive-guard slimmed to a tripwire
+
+- `hooks/destructive-guard.sh` rewritten: 2,848 lines of adversarial shell parsing become a ~300-line accident tripwire (split on `; & && || |` and newlines, strip simple quotes, judge the first word of each segment). It still judges `rm`/`rmdir`/`unlink`/`shred`, `mv` overwrites, `git clean -f`, `git rm`, `find -delete`/`-exec rm` and the PowerShell/cmd equivalents, with the same safe classes (nonexistent, scratch, git-ignored, clean tracked, session ledger; a credential-named file is never safe outside scratch), the same contract (ask on the main thread, deny for a subagent or `HARNESS_GUARD_NO_ASK=1`) and the same overrides. It no longer tries to catch disguised commands (`r''m`, `$'\x72m'`, aliases, `eval`, `bash -c`, `xargs`, scripts); `docs/LIMITATIONS.md` says so. Commands naming no delete verb are allowed before `jq` or `git` start. Dropped: the decision log, the in-script watchdog, the registered-worktree exception.
+- Removed `tests/guard-*.sh`/`.tsv`, `tests/hook-bench.sh`, `tests/hook-diff.sh`, `tests/perf-lib.sh` and tests T32/T41*-T41zu; one compact section T41 (39 cases) replaces them. T42f now checks that the credential-name pattern has one copy.
+- `hooks/journal.sh` uses `H_SECRET_RE` from `harness-lib.sh` (it no longer reads the pattern out of the guard file); `harness-lib.sh` loses the guard-only log, redaction and `h_sid_clean`/`h_lc_az` helpers.
+
 ## Unreleased — Gemini runs in the repository, read-only by rules
 
 - `harness gemini-evaluate` / `gemini-ask` no longer copy the repository. agy runs in it with per-run rules passed by `--settings <temp file>` (never saved): `command(*)` is allowed, so Gemini may run the project's tests and read-only scripts; `write_file(*)`, `mcp(*)`, three command regexes (destructive commands, git commands that change the repo, commands naming `.env`/key files) and `read_file` of blacklisted files are denied. A temp folder with `files.txt` and `git.txt` is attached with `--add-dir` (agy has no list or search tool). Failure output shows agy's denial notices and says when agy finished without an answer; a GEMINI-WARNING is printed if `git status --porcelain` differs after the run.

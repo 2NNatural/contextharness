@@ -217,7 +217,7 @@ backup_settings_once() {
 hook_events() {
   case "$1" in
     context-meter)     printf 'UserPromptSubmit\t-\t-\n' ;;
-    # The guard decides within 20 s itself; "onFailure": "block" makes a timed-out or
+    # The guard has no watchdog of its own; "onFailure": "block" makes a timed-out or
     # crashed guard block the call (Claude Code >= 2.1.295; older builds ignore it).
     destructive-guard) printf 'PreToolUse\tBash|PowerShell\t60\tblock\n' ;;
     journal)           printf 'PostToolUse\tEdit|Write|MultiEdit|NotebookEdit|Bash\t-\nPostToolUseFailure\tBash\t-\n' ;;

@@ -45,7 +45,7 @@ Then restart Claude Code and check:
 ```
 
 Requires `bash`, `git` and `jq`. `--recommended` installs the agents, skills, core rules
-and all six hooks. A plain `./install.sh` installs everything except hooks and never
+and all five hooks. A plain `./install.sh` installs everything except hooks and never
 touches `settings.json`. The installer auto-detects your strongest model tier (override
 with `--top-model fable|opus`), then prints the one `/model` command to run.
 
@@ -72,7 +72,7 @@ Update with `git pull && ./install.sh --recommended`. Upgrading from v1: see
 operator (plain English)
    │
 orchestrator — your strongest model; holds decisions and summaries, not file dumps
-   │   always-loaded core (7 KB): routing · rigor modes · definition of done · autonomy · report shape
+   │   always-loaded core (~4 KB): routing · rigor modes · definition of done · autonomy · report shape
    │
    ├─ agents     scout (haiku, read) · executor (sonnet, write) · verifier (sonnet, break it)
    │             architect (opus, design/review) · oracle (top model, huge context)
@@ -89,10 +89,11 @@ orchestrator — your strongest model; holds decisions and summaries, not file d
 | `journal` | after every edit and command | Per-session record; warns once when the same command fails three times in a row |
 | `stop-gate` | when the agent tries to finish | Runs the project's trusted `verify.sh`, or blocks once if code changed and nothing was run. Bounded; reports UNVERIFIED rather than looping |
 | `session-state` | session start, resume, after compaction | Git checkpoint at start; restores task state so nobody has to re-explain |
-| `destructive-guard` | before shell commands | Deletes and moves that git could not undo: subagents are blocked; on the main thread you get an Allow/Deny prompt showing the command (a guard timeout or crash still blocks). `HARNESS_GUARD_NO_ASK=1` in the hook environment restores the hard block for the main thread |
+| `destructive-guard` | before shell commands | A small tripwire for accidental deletes and overwrites: `rm`/`rmdir`/`mv`/`git clean -f`/`git rm`/`find -delete` and the PowerShell equivalents, when a target is not provably disposable (scratch, git-ignored, clean tracked, or created this session; credential files such as `.env` are never disposable outside scratch). Subagents are denied; on the main thread you get an Allow/Deny prompt showing the command. It does not catch disguised commands (`r''m`, `eval`, scripts). `HARNESS_GUARD_NO_ASK=1` in the hook environment makes the main thread deny too |
 | `context-meter` | each prompt | Injects a real `[context: ~N%]` reading at 70/80/90% |
 
-All hooks fail open (a broken guard must never wedge a session) and all are tripwires
+The workflow hooks fail open (a broken hook must never wedge a session); `destructive-guard` is registered with
+`"onFailure": "block"`, so a crashed or timed-out guard blocks the call. All are tripwires
 against accidents, not a security sandbox. `~/.claude/scripts/harness off` disables the
 workflow hooks at once; `harness on` restores them.
 
@@ -240,7 +241,7 @@ found.
 | `core/CLAUDE.md` · `core/CODEX.md` | Short Claude-only and Codex-only addenda; the installer builds each block as core + addendum |
 | `agents/` | scout, executor, verifier, architect, oracle |
 | `skills/` | plan, verify, review, audit (+ `STANDARD.md`), learn, parallel, routing-refresh, gemini-evaluate and gemini-ask (manual only) |
-| `hooks/` | the six hooks and their shared library |
+| `hooks/` | the five hooks and their shared library |
 | `scripts/harness` | the CLI · `scripts/codex-refresh.sh` Codex CLI/broker refresh |
 | `config/codex-tiers` | Codex model/effort table |
 | `templates/INTERFACES.md` | interface-inventory template for audits |

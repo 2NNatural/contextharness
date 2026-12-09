@@ -85,7 +85,7 @@ cmd_detect() {
     --argjson run "$(j "${run[@]:-}")" --argjson kinds "$(j "${kinds[@]:-}")" --argjson risk "$(j "${risk[@]:-}")" \
     '{root:$root, types:($types-[""]), kinds:($kinds-[""]), test_commands:($test-[""]), build_commands:($build-[""]),
       run_commands:($run-[""]), risk_signals:($risk-[""]), verify_recipe:$recipe,
-      suggested_mode:(if (($risk-[""])|length)>0 then "high-assurance candidate (confirm against the actual change)" else "by task size" end)}'
+      suggested_mode:(if (($risk-[""])|length)>0 then "Careful candidate (confirm against the actual change)" else "by task size" end)}'
 }
 
 cmd_trust() {

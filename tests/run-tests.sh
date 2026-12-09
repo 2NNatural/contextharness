@@ -409,47 +409,6 @@ else
   skip "T31c-e (jq unavailable — settings merge path skipped)"
 fi
 
-# T32 guard logic: blocked outside scratchpad, allowed inside, escape hatches (mirrors T27)
-GUARD="$REPO/hooks/destructive-guard.sh"
-if jq_available && [ -f "$GUARD" ]; then
-  # A synthetic non-scratch "project" cwd. Cannot use $SANDBOX itself: mktemp -d
-  # returns paths under /var/folders (macOS) or $TMPDIR, which the guard's own
-  # default SCRATCH_ROOTS already treat as scratch — so anything relative to
-  # $SANDBOX would never be flagged as "outside scratch". The guard only does
-  # string prefix matching (no filesystem access), so this path need not exist.
-  FAKE_PROJ="$REPO/.t32-fake-project"
-  gp() { printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' \
-           "$FAKE_PROJ" "$(jq -Rn --arg c "$1" '$c')"; }
-  gp 'rm ./NOTES.md' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 2 ] && pass "T32a blocks rm of a project-relative file" || fail "T32a did not block"
-  gp 'rm -rf /tmp/claude-scratch/x' | bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 0 ] && pass "T32b allows rm inside a scratch/temp root" || fail "T32b blocked a scratchpad path"
-  gp 'git clean -fd' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 2 ] && pass "T32c blocks bare git clean (no inspectable target)" || fail "T32c did not block git clean"
-  gp 'ls -la' | bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 0 ] && pass "T32d allows a non-destructive command" || fail "T32d blocked a safe command"
-  gp 'HARNESS_ALLOW_DESTRUCTIVE=1 rm ./NOTES.md' | bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 0 ] && pass "T32e inline escape hatch allows (main thread)" || fail "T32e escape hatch ignored"
-  gp 'rm ./NOTES.md' | HARNESS_ALLOW_DESTRUCTIVE=1 bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 0 ] && pass "T32f env master off switch allows" || fail "T32f env off switch ignored"
-  printf '{"tool_name":"Bash","cwd":"%s","agent_id":"a1","agent_type":"executor","tool_input":{"command":"HARNESS_ALLOW_DESTRUCTIVE=1 rm ./NOTES.md"}}' "$FAKE_PROJ" \
-    | bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 2 ] && pass "T32g inline hatch refused for a subagent payload" || fail "T32g subagent bypassed the guard"
-  out="$(gp 'rm ./NOTES.md' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" 2>/dev/null)"
-  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 \
-    && pass "T32h deny emits valid PreToolUse deny JSON on stdout" || fail "T32h bad deny JSON: '$out'"
-  out="$(gp 'rm ./NOTES.md' | bash "$GUARD" 2>/dev/null)"
-  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null 2>&1 \
-    && pass "T32k main thread: the same delete answers ask (Allow/Deny prompt) unless HARNESS_GUARD_NO_ASK=1" || fail "T32k main-thread ask missing: '$out'"
-  err="$(gp 'rm ./NOTES.md' | HARNESS_GUARD_NO_ASK=1 bash "$GUARD" 2>&1 >/dev/null)"
-  printf '%s' "$err" | grep -q 'HARNESS_ALLOW_DESTRUCTIVE=1' \
-    && pass "T32i denial message tells the operator how to proceed" || fail "T32i denial message unhelpful"
-  printf 'not json' | bash "$GUARD" >/dev/null 2>&1
-  [ $? -eq 0 ] && pass "T32j fails open on an unparseable payload" || fail "T32j failed closed"
-else
-  skip "T32 (jq unavailable or guard missing)"
-fi
-
 # T33 Codex refresh: --refresh-codex gating + scripts/codex-refresh.sh (all stubbed)
 # Stubs for codex/npm/powershell go first on PATH so nothing real is called or killed.
 STUB="$SANDBOX/t33stub"; mkdir -p "$STUB"; STUBLOG="$SANDBOX/t33.log"; : > "$STUBLOG"

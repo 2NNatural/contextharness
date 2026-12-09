@@ -64,15 +64,11 @@ H_HOOKDIR="${BASH_SOURCE[0]}"; case "${H_HOOKDIR}" in *//*|*/|*\\*|*$'\n'*) H_HO
       L="${H_STATE}/created.jsonl"; rt=""
       [ "${H_TOOL}" = Write ] && { h_field 2 '.tool_response.type'; rt="${HF}"; }
       case "${H_TOOL}" in Write|Edit|MultiEdit) ;; *) rt=skip ;; esac
-      # Credential-named files are never ledgered, in any letter case (pattern read from
-      # destructive-guard.sh, the only reader of the ledger; no guard, no ledger).
-      sre="$(sed -n "s/^SECRET_RE='\(.*\)'\$/\1/p" "${H_HOOKDIR}/destructive-guard.sh" 2>/dev/null)"
-      [ -n "${sre}" ] || rt=skip
+      # Credential-named files (H_SECRET_RE) are never ledgered, in any letter case. No guard
+      # installed (the only reader of the ledger), no ledger.
+      [ -e "${H_HOOKDIR}/destructive-guard.sh" ] || rt=skip
       h_lc_az_v "${f//\\//}"; lf="${HLC%"${HLC##*[!$'\n']}"}"
-      # (builtin regex match only for the pattern h_ere_str was checked against; grep for any other)
-      if [ -n "${sre}" ] && [ "${sre}" = "${H_SECRET_RE}" ]; then
-        if h_ere_str "${sre}" "${f//\\//}" || h_ere_str "${sre}" "${lf}"; then rt=skip; fi
-      elif [ -n "${sre}" ] && { printf '%s' "${f//\\//}" | grep -Eq "${sre}" || printf '%s' "${lf}" | grep -Eq "${sre}"; }; then rt=skip; fi
+      if h_ere_str "${H_SECRET_RE}" "${f//\\//}" || h_ere_str "${H_SECRET_RE}" "${lf}"; then rt=skip; fi
       if [ "${rt}" != skip ] && [ -n "${f}" ] && h_canon "${f}" "${H_CWD}" && [ -f "${HC_FS}" ]; then
         if [ "${rt}" = create ] || { [ -s "${L}" ] && jq -eR --arg f "${HC_RES}" --arg s "${H_SID}" 'fromjson? | select(type == "object" and .f == $f and .sid == $s)' "${L}" >/dev/null 2>&1; }; then
           jq -cn --arg f "${HC_RES}" --arg h "$(h_filehash "${HC_FS}")" --arg s "${H_SID}" '{f:$f,h:$h,sid:$s}' >>"${L}" 2>/dev/null
