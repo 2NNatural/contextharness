@@ -28,7 +28,7 @@ From the changed files (journal or `git diff`): only tests covering them (`jest 
 | Concurrency / state | interleavings, duplicate events, every transition incl. illegal ones rejected |
 | Migration | replay on a copy; counts and a rollback |
 
-Who checks: a non-trivial change goes to `verifier` (not its author) with changed files, what to prove and the commands; a trivial one-liner may be self-checked by running it. In Careful work the `review` skill's verifier pass is the one; do not run a second for the same code state.
+Who checks: in Normal work, run the checks yourself; hand them to `verifier` only when the output is noisy enough to flood the main thread. In Careful work a non-trivial change also gets an independent check: the `review` skill's verifier pass is the one; do not run a second for the same code state.
 
 ## 5. Report
 Per criterion: what ran, what was seen. Anything not exercised is **UNVERIFIED** with the reason. A passing build is never "verified".

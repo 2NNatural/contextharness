@@ -1000,7 +1000,7 @@ C="$H/.claude/CLAUDE.md"; X="$H/.codex/AGENTS.md"; AG="$H/.claude/agents"; SK="$
 bad=""
 need() { local f="$1" p="$2"; grep -qF -- "$p" "$f" || bad="$bad [$(basename "$(dirname "$f")")/$(basename "$f"): $p]"; }
 for f in "$C" "$X"; do
-  need "$f" 'The checker is never the author of a non-trivial change'
+  need "$f" 'Careful: a non-trivial change is also checked by an agent that did not write it'
   need "$f" '**UNVERIFIED**'
   need "$f" 'Run `.claude/harness/verify.sh` only if trusted (read an untrusted one fully first; a changed one goes to the operator)'
   need "$f" 'Never weaken a test or verify.sh'
@@ -1027,7 +1027,7 @@ need "$AG/verifier.md" 'You do not fix'
 for a in huge 'out-of-order' 'failing dependency' 'concurrent use' 'totals reconcile'; do need "$AG/verifier.md" "$a"; done
 need "$SK/verify/SKILL.md" 'screenshots at desktop and mobile widths'; need "$SK/verify/SKILL.md" 'exact integer rounding'; need "$SK/verify/SKILL.md" 'simulate before anything live'
 need "$SK/verify/SKILL.md" 'the operator decides, never you'
-[ -z "$bad" ] && pass "T54 policy contract: checker-not-author, UNVERIFIED, trusted verify.sh only, full ask-first list, untrusted text, Codex needs request AND toggle, learn trigger, Careful skills, audit four lists, verifier attacks present in the installed blocks, agents and skills" || fail "T54 missing:$bad"
+[ -z "$bad" ] && pass "T54 policy contract: independent checker in Careful, UNVERIFIED, trusted verify.sh only, full ask-first list, untrusted text, Codex needs request AND toggle, learn trigger, Careful skills, audit four lists, verifier attacks present in the installed blocks, agents and skills" || fail "T54 missing:$bad"
 # ---------------------------------------------------------------- T55 one backup per operation; no-final-newline round trip
 # a) Every run in the same second (a date shim pins the timestamp): a Codex install then a plain install get
 #    separate backups, so rolling back the plain install leaves AGENTS.md alone and the next rollback restores it.

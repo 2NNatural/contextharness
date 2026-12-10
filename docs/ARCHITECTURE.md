@@ -15,7 +15,7 @@ Three findings from the audit and research drive everything here.
 3. **More agents is not more quality.** Published evidence (Anthropic's multi-agent
    writeup, the MAST failure study) says multi-agent setups cost roughly 4-15x the tokens
    and pay off for breadth-first work, not coupled implementation. v2 uses subagents for
-   context isolation and for independence (the checker is not the author), and adds
+   context isolation and for independence in Careful work (the checker is not the author), and adds
    exactly one agent.
 
 ## v3 layout
@@ -55,7 +55,7 @@ bench/           (reproducible baseline-vs-candidate evaluation)
 
 | Mode | When | What it adds |
 |---|---|---|
-| Normal (default) | everything else | scoped checks on what changed, independent check of any non-trivial change, report |
+| Normal (default) | everything else | scoped checks on what changed (run by the author), report |
 | Careful | asked ("be careful", "review", "audit"), or work that deletes/migrates data or is irreversible | acceptance criteria and risky design agreed before code, invariants tested for money/data logic, one independent review, STATE.md checkpoints |
 
 Both vendors use the same two modes (they come from `core/CORE.md`).
