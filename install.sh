@@ -220,7 +220,7 @@ hook_events() {
     # The guard has no watchdog of its own; "onFailure": "block" makes a timed-out or
     # crashed guard block the call (Claude Code >= 2.1.295; older builds ignore it).
     destructive-guard) printf 'PreToolUse\tBash|PowerShell\t60\tblock\n' ;;
-    journal)           printf 'PostToolUse\tEdit|Write|MultiEdit|NotebookEdit|Bash\t-\nPostToolUseFailure\tBash\t-\n' ;;
+    journal)           printf 'PostToolUse\tEdit|Write|MultiEdit|NotebookEdit|Bash|PowerShell\t-\nPostToolUseFailure\tBash|PowerShell\t-\n' ;;
     stop-gate)         printf 'Stop\t-\t300\n' ;;
     session-state)     printf 'SessionStart\t-\t-\n' ;;
   esac
@@ -463,7 +463,7 @@ managed_paths() {
   for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
   for d in "${MODS_SRC}"/*/; do [ -d "$d" ] && echo "mods/$(basename "$d")"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
-  echo "harness/VERSION"; echo "harness/codex-tiers"; echo "harness/gemini-model"; echo "harness/gemini-deny"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
+  echo "harness/VERSION"; echo "harness/reload-epoch"; echo "harness/codex-tiers"; echo "harness/gemini-model"; echo "harness/gemini-deny"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
   echo "CLAUDE.md"; echo "settings.json"
 }
 snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
@@ -638,6 +638,7 @@ fi
 [ -f "${REPO_DIR}/config/gemini-model" ] && cp "${REPO_DIR}/config/gemini-model" "${H_HOME}/gemini-model"
 [ -f "${REPO_DIR}/config/gemini-deny" ] && cp "${REPO_DIR}/config/gemini-deny" "${H_HOME}/gemini-deny"
 printf '%s\n' "${VERSION}" > "${H_HOME}/VERSION"
+printf '%s-%s\n' "$(date +%s)" "$$" > "${H_HOME}/reload-epoch"
 
 # 1f. Mods (plugin dirs, e.g. self-compact). Copied always; only activated by --with-self-compact.
 if [ -d "${MODS_SRC}" ]; then

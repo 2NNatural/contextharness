@@ -41,6 +41,9 @@ ok=1; for h in context-meter destructive-guard journal stop-gate session-state; 
 [ "$(jq -r '[.hooks.PostToolUseFailure[]?.hooks[]?.command]|length' "$ST")" = 1 ] \
   && [ "$(jq -r '[.hooks.Stop[]?.hooks[]?|select(.command|contains("stop-gate"))|.timeout]|.[0]' "$ST")" = 300 ] \
   && pass "T34c journal registered for failures too; stop-gate carries its timeout" || fail "T34c event wiring wrong"
+[ "$(jq -r '[.hooks.PostToolUse[]?|select(any(.hooks[]?; .command|contains("journal.sh")))|.matcher|split("|")|index("PowerShell")!=null]|all' "$ST")" = true ] \
+  && [ "$(jq -r '[.hooks.PostToolUseFailure[]?|select(any(.hooks[]?; .command|contains("journal.sh")))|.matcher|split("|")|index("PowerShell")!=null]|all' "$ST")" = true ] \
+  && pass "T34c2 journal is registered for the PowerShell tool (success and failure)" || fail "T34c2 PowerShell not journalled"
 cp "$ST" "$SANDBOX/t34.before"; HOME="$H" bash "$REPO/install.sh" --recommended >/dev/null 2>&1
 cmp -s "$SANDBOX/t34.before" "$ST" && pass "T34d --recommended is idempotent" || fail "T34d settings changed on re-run"
 mkdir -p "$SANDBOX/docagy"; printf '#!/bin/sh\necho gemini-4-neon-high\n' > "$SANDBOX/docagy/agy"; chmod +x "$SANDBOX/docagy/agy"
@@ -311,6 +314,17 @@ printf '%s' "$r" | grep -q 'Changed: app\.py' && [ -z "$OUT" ] && pass "T37sgk s
 new_env; echo 'print(4)' > "$PROJ/app.py"; j_edit_a "$PROJ/app.py" a3executor
 hook journal "$(payload PostToolUse "$(jq -cn '{tool_name:"Bash",tool_input:{command:"bash tests/run-tests.sh",run_in_background:true}}')")"; stop "Done." f5
 [ -z "$OUT" ] && pass "T37sgl a background run after the edit counts as running something" || fail "T37sgl: $OUT"
+# F5p: the PowerShell tool (Windows sessions where Bash cannot run) — a test run through it
+# counts like a Bash run; a read-only cmdlet line does not; its failures feed the loop check.
+j_ps() { hook journal "$(payload "${2:-PostToolUse}" "$(jq -cn --arg c "$1" '{tool_name:"PowerShell",tool_input:{command:$c}}')")"; }
+new_env; echo 'print(41)' > "$PROJ/app.py"; j_edit "$PROJ/app.py"
+j_ps 'cd D:\Projects\x; cmd /c ".venv\Scripts\python.exe -m pytest -q tests/test_app.py 2>&1" | Select-Object -Last 3'; stop "Done." f5p1
+[ -z "$OUT" ] && pass "T37sgl2 a PowerShell test run after the edit counts as running something" || fail "T37sgl2: $OUT"
+new_env; echo 'print(42)' > "$PROJ/app.py"; j_edit "$PROJ/app.py"
+j_ps 'Get-Content app.py -Tail 5 | Select-String -Pattern print; $n = 3; Get-ChildItem -Name | Format-Table'; stop "Done." f5p2
+is_block && pass "T37sgl3 a read-only PowerShell line (Get-/Select-/Format-, an assignment) is not evidence" || fail "T37sgl3: $OUT"
+new_env; for i in 1 2 3; do j_ps 'cmd /c "python -m pytest -q"' PostToolUseFailure; done
+printf '%s' "$OUT" | grep -q 'failed 3 times' && pass "T37sgl4 a PowerShell command failing 3 times gets the change-strategy note" || fail "T37sgl4: $OUT"
 # F6: CRLF from jq (Windows): a shim jq that ends every output line in CR LF. Such builds have no
 # -b (binary) option, so the shim rejects it like they do; a shim that accepted -b and still wrote CR
 # (as before v3) passed only where the real jq lacks -b (jq 1.6) and failed with jq 1.7 on Linux.
@@ -1056,13 +1070,21 @@ for tgt in claude codex; do
 done
 [ -z "$bad" ] && pass "T55 each install/uninstall gets its own backup even in the same second (no Codex copy leaks between them); a file without a final newline survives install+uninstall and install+rollback byte-exact (cmp)" || fail "T55:$bad"
 
-# ---------------------------------------------------------------- T57 harness cleanup
+# ---------------------------------------------------------------- T57 reload-epoch + harness cleanup
 H="$SANDBOX/t57"; mkdir -p "$H/.claude/harness/state/old-sess" "$H/.claude/harness"
 printf '{"class":"x"}\n' > "$H/.claude/harness/lessons.jsonl"
 printf 'keep\n' > "$H/.claude/harness/trust"
+touch -d '10 days ago' "$H/.claude/harness/state/old-sess" 2>/dev/null || true
 printf 'tmp\n' > "$H/.claude/harness/foo.tmp.123"
 HOME="$H" bash "$REPO/install.sh" >/dev/null 2>&1
+ep1="$(cat "$H/.claude/harness/reload-epoch" 2>/dev/null)"
+HOME="$H" bash "$REPO/install.sh" >/dev/null 2>&1
+ep2="$(cat "$H/.claude/harness/reload-epoch" 2>/dev/null)"
+[ -n "$ep1" ] && [ -n "$ep2" ] && [ "$ep1" != "$ep2" ] \
+  && pass "T57a install.sh writes and advances harness/reload-epoch on each install" || fail "T57a reload-epoch: ep1='$ep1' ep2='$ep2'"
 out57="$(HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" bash "$H/.claude/scripts/harness" cleanup 2>&1)"
 [ ! -e "$H/.claude/harness/foo.tmp.123" ] && [ -f "$H/.claude/harness/lessons.jsonl" ] && [ -f "$H/.claude/harness/trust" ] && printf '%s' "$out57" | grep -q '^cleanup:' \
   && pass "T57b harness cleanup removes stale temp files while preserving lessons and trust" || fail "T57b cleanup: '$out57'"
+HOME="$H" bash "$REPO/install.sh" --uninstall >/dev/null 2>&1
+[ ! -e "$H/.claude/harness/reload-epoch" ] && pass "T57c --uninstall removes harness/reload-epoch" || fail "T57c reload-epoch left behind"
 cd "$REPO" || exit 1
