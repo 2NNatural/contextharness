@@ -32,6 +32,17 @@ h_read_payload 2>/dev/null || exit 0
 [ "${H_MODE}" = "plan" ] && exit 0
 [ -n "${H_AGENT}" ] && exit 0                      # subagents report to the orchestrator; gate the orchestrator
 mkdir -p "${H_STATE}" 2>/dev/null || exit 0
+
+# "I haven't checked X" hands the operator work the agent can do. Send it back once per
+# request, changed files or not; after that the answer stands.
+if [ ! -e "${H_STATE}/unchecked.${H_PROMPT}" ]; then
+  un="$(h_get '.last_assistant_message // "" | gsub("\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`"; "") | [match("(haven.t|have not|hasn.t|has not|didn.t|did not|not yet)( yet| actually| been){0,2} (check|verif|investigat|confirm|inspect|look(ed)? (at|into)|dug|dig into)[^.\n]*"; "i").string][0]')"
+  if [ -n "${un}" ]; then
+    : >"${H_STATE}/unchecked.${H_PROMPT}"
+    jq -cn --arg r "[harness stop-gate] You reported something unchecked: \"${un:0:200}\". If it bears on the operator's decision and you can check it, check it now and report the answer. If you cannot (approval, cost, access) or it does not matter, say which in one line." '{decision:"block",reason:$r}'
+    exit 0
+  fi
+fi
 J="${H_STATE}/journal.jsonl"
 root="$(h_root)"
 
