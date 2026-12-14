@@ -255,7 +255,7 @@ install_hook() {
     echo "warning: jq not found — hook script copied but not registered" >&2
     hook_snippet "${name}"; return 0
   fi
-  touch "${SETTINGS_FILE}"
+  [ -e "${SETTINGS_FILE}" ] || touch "${SETTINGS_FILE}"   # may be locked read-only
   [ -s "${SETTINGS_FILE}" ] || printf '{}\n' > "${SETTINGS_FILE}"
   while IFS=$'\t' read -r ev matcher to onf; do
     onf="${onf:--}"
@@ -345,7 +345,7 @@ enable_self_compact() {
     echo "warning: jq not found — self-compact copied but not activated. Add to ${SETTINGS_FILE} \"env\": CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1, CLAUDE_CODE_PLUGIN_DIRS=${MODS_DIR}/self-compact, CLAUDE_CODE_SUBAGENT_MODEL=sonnet" >&2
     return 0
   fi
-  touch "${SETTINGS_FILE}"
+  [ -e "${SETTINGS_FILE}" ] || touch "${SETTINGS_FILE}"   # may be locked read-only
   [ -s "${SETTINGS_FILE}" ] || printf '{}\n' > "${SETTINGS_FILE}"
   want="$(self_compact_env)"
   tmp="$(mktemp)"

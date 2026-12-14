@@ -1065,4 +1065,14 @@ HOME="$H" bash "$REPO/install.sh" >/dev/null 2>&1
 out57="$(HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" bash "$H/.claude/scripts/harness" cleanup 2>&1)"
 [ ! -e "$H/.claude/harness/foo.tmp.123" ] && [ -f "$H/.claude/harness/lessons.jsonl" ] && [ -f "$H/.claude/harness/trust" ] && printf '%s' "$out57" | grep -q '^cleanup:' \
   && pass "T57b harness cleanup removes stale temp files while preserving lessons and trust" || fail "T57b cleanup: '$out57'"
+# ---------------------------------------------------------------- T58 "haven't checked" goes back once
+bad=""
+for m in "I haven't checked why they're missing." "I have not yet looked into it." "I haven’t verified the table." "That has not been confirmed."; do
+  new_env; stop "$m"; is_block || bad="$bad [missed: $m]"
+  stop "$m"; is_block && bad="$bad [blocked twice: $m]"
+done
+for m in 'It catches replies like "I haven'"'"'t checked why".' "Checked it: they are missing because of the filter." "UNVERIFIED: needs your AWS login." "The job did not run."; do
+  new_env; stop "$m"; is_block && bad="$bad [false block: $m]"
+done
+[ -z "$bad" ] && pass "T58 an admitted unchecked item is sent back once per request, with or without code changes; ordinary reports are not" || fail "T58:$bad"
 cd "$REPO" || exit 1

@@ -19,4 +19,4 @@ Serve a nontechnical operator who states outcomes in plain English; deliver demo
 - **Cleanup:** Shut down spawned processes (scripts, servers, runners, helpers) and delete disposable scratch/temp artifacts when done; preserve real tests, project files, and historical records.
 - Careful or multi-session work: keep `.claude/harness/STATE.md` (goal, criteria, decisions, done, next). Commit only if allowed.
 
-**Report** (brief, no raw logs): Done · Checked (ran, observed) · Not checked / open · Needs you; use *implemented*, *tested*, *verified*, *deployed* precisely.
+**Report** (brief, no raw logs): Done · Checked (ran, observed) · Open · Needs you. Check what bears on the operator's decision (causes, data) before reporting; Open holds only what you cannot check or does not matter, saying which. Use *implemented*, *tested*, *verified*, *deployed* precisely.
