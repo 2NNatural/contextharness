@@ -12,6 +12,7 @@
 #   harness undo [session-id]         show how to restore the checkpoint taken at session start
 #   harness review-snapshot [diff <id>]  snapshot id of the working tree incl. untracked files; `diff <id>` = changes since it
 #   harness doctor                    is everything installed and live?
+#   harness cleanup [--days N]        remove expired harness state and temp files (never project files)
 #   harness off | on                  kill switch for all workflow hooks
 set -u
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
@@ -451,6 +452,24 @@ cmd_doctor() {
   [ "${warn}" -eq 0 ]
 }
 
+cmd_cleanup() {
+  local days=7; [ "${1:-}" = "--days" ] && days="${2:-7}"
+  case "${days}" in ''|*[!0-9]*) days=7 ;; esac
+  local removed=0
+  if [ -d "${H_DIR}/state" ]; then
+    local d
+    while IFS= read -r d; do
+      [ -n "${d}" ] && rm -rf "${d:?}" && removed=$((removed + 1))
+    done < <(find "${H_DIR}/state" -mindepth 1 -maxdepth 1 -type d -mtime "+${days}" 2>/dev/null)
+  fi
+  local cm="${TMPDIR:-/tmp}/claude-context-meter"
+  if [ -d "${cm}" ]; then
+    find "${cm}" -type f -mtime "+${days}" -delete 2>/dev/null || true
+  fi
+  find "${H_DIR}" -maxdepth 2 -type f -name '*.tmp.*' -delete 2>/dev/null || true
+  echo "cleanup: removed ${removed} expired session state dir(s) (>${days}d) and stale temp files; project files and history untouched."
+}
+
 case "${1:-}" in
   detect)        shift; cmd_detect "$@" ;;
   trust-verify)  shift; cmd_trust "$@" ;;
@@ -464,6 +483,7 @@ case "${1:-}" in
   undo)          shift; cmd_undo "$@" ;;
   review-snapshot) shift; cmd_snapshot "$@" ;;
   doctor)        cmd_doctor ;;
+  cleanup)       shift; cmd_cleanup "$@" ;;
   off)           mkdir -p "${H_DIR}"; touch "${H_DIR}/off"; echo "workflow hooks disabled (harness on to re-enable)" ;;
   on)            rm -f "${H_DIR}/off"; echo "workflow hooks enabled" ;;
   *)             sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;

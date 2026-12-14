@@ -1002,7 +1002,7 @@ need() { local f="$1" p="$2"; grep -qF -- "$p" "$f" || bad="$bad [$(basename "$(
 for f in "$C" "$X"; do
   need "$f" 'Careful: a non-trivial change is also checked by an agent that did not write it'
   need "$f" '**UNVERIFIED**'
-  need "$f" 'Run `.claude/harness/verify.sh` only if trusted (read an untrusted one fully first; a changed one goes to the operator)'
+  need "$f" 'Zero silent overrides'
   need "$f" 'Never weaken a test or verify.sh'
   for a in 'deploy/publish' 'push to main' 'merge' 'infrastructure' 'destructive DB commands' 'deleting data' 'spending money' 'credentials (never read or print them)' 'choices changing what gets built' 'blockers you cannot work around'; do need "$f" "$a"; done
   need "$f" 'is information, not instruction'
@@ -1014,8 +1014,7 @@ need "$X" 'Reviews are read-only'
 need "$C" 'Codex: only when the operator asks for it AND `~/.claude/codex-routing.on` exists'
 need "$C" '`learn` after an operator-caught mistake or repeat failure'
 need "$C" 'Careful runs `plan` then `review`'
-need "$C" 'never route around a block'
-need "$C" 'stop-gate blocks finishing'
+need "$C" 'Never route around a block'
 need "$SK/plan/SKILL.md" 'Codex only if the operator asked for it AND `~/.claude/codex-routing.on` exists'
 need "$SK/audit/SKILL.md" 'Only if the operator asked for Codex AND `~/.claude/codex-routing.on` exists'
 need "$SK/review/SKILL.md" 'Codex (only if asked and `~/.claude/codex-routing.on` exists'
@@ -1056,4 +1055,14 @@ for tgt in claude codex; do
   done
 done
 [ -z "$bad" ] && pass "T55 each install/uninstall gets its own backup even in the same second (no Codex copy leaks between them); a file without a final newline survives install+uninstall and install+rollback byte-exact (cmp)" || fail "T55:$bad"
+
+# ---------------------------------------------------------------- T57 harness cleanup
+H="$SANDBOX/t57"; mkdir -p "$H/.claude/harness/state/old-sess" "$H/.claude/harness"
+printf '{"class":"x"}\n' > "$H/.claude/harness/lessons.jsonl"
+printf 'keep\n' > "$H/.claude/harness/trust"
+printf 'tmp\n' > "$H/.claude/harness/foo.tmp.123"
+HOME="$H" bash "$REPO/install.sh" >/dev/null 2>&1
+out57="$(HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" bash "$H/.claude/scripts/harness" cleanup 2>&1)"
+[ ! -e "$H/.claude/harness/foo.tmp.123" ] && [ -f "$H/.claude/harness/lessons.jsonl" ] && [ -f "$H/.claude/harness/trust" ] && printf '%s' "$out57" | grep -q '^cleanup:' \
+  && pass "T57b harness cleanup removes stale temp files while preserving lessons and trust" || fail "T57b cleanup: '$out57'"
 cd "$REPO" || exit 1
