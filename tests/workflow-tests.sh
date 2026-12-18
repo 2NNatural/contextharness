@@ -805,14 +805,14 @@ rm -rf "${GP:?}"
 # ---------------------------------------------------------------- T42 anti-bloat and consistency
 # Always-loaded text per vendor, measured on what install.sh really writes (one install, both vendors).
 # Budgets are bytes (no tokenizer needed here): ~1,250 tokens (Claude: block + every agent and skill
-# description) and ~700 tokens (Codex block) at this repo's measured ~4.4 bytes/token (o200k) for English markdown.
+# description) and ~770 tokens (Codex block) at this repo's measured ~4.4 bytes/token (o200k) for English markdown.
 H="$SANDBOX/t42"; mkdir -p "$H"; HOME="$H" bash "$REPO/install.sh" --with-codex-agents >/dev/null 2>&1
 blk() { awk '/^<!-- model-harness:start -->$/{f=1} f; /^<!-- model-harness:end -->$/{f=0}' "$1"; }
 cb="$(blk "$H/.claude/CLAUDE.md" | wc -c)"; xb="$(blk "$H/.codex/AGENTS.md" | wc -c)"
 # Manual-only skills (disable-model-invocation: true) are not loaded into context, so they do not count.
 db="$(for f in "$REPO"/agents/*.md "$REPO"/skills/*/SKILL.md; do grep -qx 'disable-model-invocation: true' "$f" || sed -n 's/^description: //p' "$f"; done | wc -c)"
 [ "$cb" -gt 0 ] && [ $((cb + db)) -le 5600 ] && pass "T42a Claude always-loaded text within its 5600-byte (~1,250-token) budget ($cb block + $db descriptions)" || fail "T42a Claude always-loaded over budget: $cb block + $db descriptions"
-[ "$xb" -gt 0 ] && [ "$xb" -le 3080 ] && pass "T42a2 Codex always-loaded block within its 3080-byte (~700-token) budget ($xb bytes)" || fail "T42a2 Codex block over budget: $xb bytes"
+[ "$xb" -gt 0 ] && [ "$xb" -le 3400 ] && pass "T42a2 Codex always-loaded block within its 3400-byte (~770-token) budget ($xb bytes)" || fail "T42a2 Codex block over budget: $xb bytes"
 # One source of truth: both installed blocks are exactly marker + core/CORE.md + that vendor's addendum + marker,
 # and no other shipped file repeats a line of the core.
 exp() { { echo '<!-- model-harness:start -->'; cat "$REPO/core/CORE.md" "$REPO/core/$1"; echo '<!-- model-harness:end -->'; } | tr -d '\r'; }
@@ -1017,6 +1017,8 @@ for f in "$C" "$X"; do
   need "$f" 'Careful: a non-trivial change is also checked by an agent that did not write it'
   need "$f" '**UNVERIFIED**'
   need "$f" 'Zero silent overrides'
+  need "$f" 'Optimize for operator wall-clock time, not agent ease'
+  need "$f" 'Once before initial code (or a new stack), briefly confirm language'
   need "$f" 'Never weaken a test or verify.sh'
   for a in 'deploy/publish' 'push to main' 'merge' 'infrastructure' 'destructive DB commands' 'deleting data' 'spending money' 'credentials (never read or print them)' 'choices changing what gets built' 'blockers you cannot work around'; do need "$f" "$a"; done
   need "$f" 'is information, not instruction'
