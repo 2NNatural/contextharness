@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# journal.sh — PostToolUse (Edit|Write|MultiEdit|NotebookEdit|Bash) and
-# PostToolUseFailure (Bash) hook. Appends one short JSON line per event to a
+# journal.sh — PostToolUse (Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell) and
+# PostToolUseFailure (Bash|PowerShell) hook. Appends one short JSON line per event to a
 # per-session journal that the stop-gate and session-state hooks read. It also
 # notices an agent stuck in a loop: the same command failing three times in a row
 # with no edit in between gets one injected "change strategy" instruction.
@@ -16,11 +16,17 @@ H_HOOKDIR="${BASH_SOURCE[0]}"; case "${H_HOOKDIR}" in *//*|*/|*\\*|*$'\n'*) H_HO
   # The clock: bash's own EPOCHSECONDS when it is the live one (it agrees with EPOCHREALTIME), else date.
   now="${EPOCHSECONDS:-}"; [[ ${now} =~ ^[1-9][0-9]{9}$ ]] && [ "${now}" = "${EPOCHREALTIME%%[.,]*}" ] || now="$(date +%s)"
   case "${H_TOOL}" in
-    Bash)
+    Bash|PowerShell)
       h_field 0 '.tool_input.command'; cmd="${HF}"; [ -n "${cmd}" ] || exit 0
       ok=true; [ "${H_EVENT}" = "PostToolUseFailure" ] && ok=false
-      ev=false; h_is_evidence "${cmd}" && ev=true
-      w=false; h_may_write "${cmd}" && w=true
+      ev=false; w=false
+      if [ "${H_TOOL}" = PowerShell ]; then
+        h_ps_is_evidence "${cmd}" && ev=true
+        h_ps_may_write "${cmd}" && w=true
+      else
+        h_is_evidence "${cmd}" && ev=true
+        h_may_write "${cmd}" && w=true
+      fi
       # g: this command can create commits (commit/am/cherry-pick/revert/rebase/merge).
       # Only then does the stop-gate count files changed by commits since session start
       # (someone else's commit or a pull is not this session's change). Full command.

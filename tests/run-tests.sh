@@ -324,7 +324,7 @@ if sed -n 's/^description: //p' "$H/.claude/skills/audit/SKILL.md" | grep -q 'sy
 else
   fail "T28a audit trigger or installed STANDARD.md missing/incomplete"
 fi
-grep -q 'Audit Standard' "$H/.claude/agents/architect.md" \
+grep -q 'skills/audit/STANDARD\.md' "$H/.claude/agents/architect.md" \
   && pass "T28b installed architect.md references the Audit Standard" \
   || fail "T28b architect.md missing Audit Standard reference"
 

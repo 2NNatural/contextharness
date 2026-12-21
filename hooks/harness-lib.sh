@@ -329,6 +329,45 @@ h_is_evidence() {
   return "${ev}"
 }
 
+# PowerShell tool (Windows sessions). Evidence = the line runs something other than
+# read-only cmdlets, navigation, output formatting and plain assignments. Quoted text is
+# data; segments split at ; | { } and newlines; "& exe" and "$x = exe" judge exe.
+H_PS_NEUTRAL=' where-object where ? sort-object sort measure-object measure group-object compare-object foreach-object % write-host write-output echo test-path resolve-path join-path split-path set-location cd sl push-location pop-location ls dir gci gc cat type pwd new-object start-sleep clear-host cls try catch finally if else elseif foreach for while return exit break continue param '
+h_ps_is_evidence() {
+  local seg w ev=1
+  while IFS= read -r seg; do
+    seg="${seg#"${seg%%[![:space:]]*}"}"
+    # "$var = rest" / "$var += rest": judge rest
+    if [[ ${seg} =~ ^\$[A-Za-z_][A-Za-z0-9_:.]*[[:space:]]*[-+*/]?=[[:space:]]*(.*)$ ]]; then seg="${BASH_REMATCH[1]}"; fi
+    while :; do
+      case "${seg}" in
+        '&'*) ev=0; break ;;   # call operator: runs a program (often a quoted path)
+        '('*|'@('*|'$('*) seg="${seg#[(@\$]}"; seg="${seg#(}"; seg="${seg#"${seg%%[![:space:]]*}"}" ;;
+        *) break ;;
+      esac
+    done
+    [ "${ev}" = 0 ] && break
+    w="${seg%%[[:space:]]*}"; w="${w%%[()]*}"
+    [ -n "${w}" ] || continue
+    w="$(printf '%s' "${w}" | tr 'A-Z' 'a-z')"
+    case "${w}" in '#'*|'$'*|[0-9]*|'-'*|'@'*|'['*) continue ;; esac
+    if [ "${w}" = git ]; then
+      case "${seg}" in git[[:space:]]bisect*) ev=0 ;; esac; continue
+    fi
+    case "${H_PS_NEUTRAL}" in *" ${w} "*) continue ;; esac
+    case "${w}" in get-*|select-*|format-*|out-*|convertto-*|convertfrom-*|export-*|import-*|set-content|add-content|clear-content|new-item|remove-item|copy-item|move-item|rename-item|ni|md|mkdir|rm|del|cp|copy|mv|move) continue ;; esac
+    ev=0
+  done < <(printf '%s\n' "$1" | h_unquote | tr ';|{}' '\n\n\n\n')
+  return "${ev}"
+}
+# Could this PowerShell line have written files? Liberal, like h_may_write.
+h_ps_may_write() {
+  local c re
+  c="$(printf '%s\n' "$1" | h_unquote | tr 'A-Z' 'a-z' | sed -E -e 's/[0-9*]?>&[0-9]//g' -e 's/[0-9*]?>>?[[:space:]]*\$null//g')"
+  re='(set-content|add-content|out-file|remove-item|copy-item|move-item|new-item|rename-item|clear-content|export-[a-z]+|expand-archive|>|(^|[^a-z-])(rm|del|erase|mv|cp|copy|move|ren|md|mkdir|ni)([[:space:]]|$)|git[[:space:]]+(checkout|restore|apply|stash|reset|merge|pull|rebase|cherry-pick|am|revert|switch|mv|rm|clean|commit))'
+  [[ ${c} =~ ${re} ]]
+}
+
 # Blank quoted text (data: search patterns, messages, jq/awk programs); the first
 # opened quote wins, so "it's" stays one string.
 h_unquote() { awk '{ o = ""; q = ""; for (i = 1; i <= length($0); i++) { ch = substr($0, i, 1)
