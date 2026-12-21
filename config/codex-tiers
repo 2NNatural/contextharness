@@ -4,5 +4,5 @@
 # updates it (diff-then-confirm, live-probed IDs only). Effort ceiling is xhigh.
 review    gpt-6-luna   xhigh no
 plan      gpt-6.1-sol  high  no
-security  gpt-6-astra  high  yes gpt-6.1-sol
-judgment  gpt-6-astra  xhigh yes gpt-6.1-sol
+security  gpt-6.3-astra  high  yes gpt-6.1-sol
+judgment  gpt-6.3-astra  xhigh yes gpt-6.1-sol

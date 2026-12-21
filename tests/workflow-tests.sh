@@ -516,7 +516,7 @@ cat > "$STUB/codex" <<'STUBEOF'
 [ -n "${CODEX_STUB_SLEEP:-}" ] && sleep 8
 echo "$*" >> "$CODEX_STUB_LOG"
 out=""; model=""; while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; --model) model="$2"; shift ;; esac; shift; done
-if [ "$model" = "gpt-6-astra" ] && [ -n "${CODEX_STUB_REJECT_ASTRA:-}" ]; then echo "error: model is not supported" >&2; exit 1; fi
+if [ "$model" = "gpt-6.3-astra" ] && [ -n "${CODEX_STUB_REJECT_ASTRA:-}" ]; then echo "error: model is not supported" >&2; exit 1; fi
 echo "STUB FINDINGS from $model" > "$out"
 STUBEOF
 chmod +x "$STUB/codex"; export CODEX_STUB_LOG="$SANDBOX/t40.codexlog"
