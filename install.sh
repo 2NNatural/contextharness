@@ -13,7 +13,9 @@ CLAUDE_MD="${CLAUDE_DIR}/CLAUDE.md"
 CORE_DIR="${REPO_DIR}/core"
 RULES_FILE="${CORE_DIR}/CORE.md"
 CLAUDE_ADDENDUM="${CORE_DIR}/CLAUDE.md"
+CLAUDE_WORKER_FILE="${CORE_DIR}/CLAUDE-WORKER.md"
 CODEX_ADDENDUM="${CORE_DIR}/CODEX.md"
+GEMINI_ADDENDUM="${CORE_DIR}/GEMINI.md"
 HOOKS_SRC="${REPO_DIR}/hooks"
 HOOKS_DIR="${CLAUDE_DIR}/hooks"
 SETTINGS_FILE="${CLAUDE_DIR}/settings.json"
@@ -86,15 +88,18 @@ TOP_FABLE_ID="${TOP_FABLE_PIN%%\[*}"
 
 H_HOME="${CLAUDE_DIR}/harness"
 BACKUP_ROOT="${H_HOME}/backups"
-NL_CLAUDE="${H_HOME}/nl-added.claude"; NL_CODEX="${H_HOME}/nl-added.codex"
+NL_CLAUDE="${H_HOME}/nl-added.claude"; NL_CODEX="${H_HOME}/nl-added.codex"; NL_GEMINI="${H_HOME}/nl-added.gemini"
 VERSION="$(cat "${REPO_DIR}/VERSION" 2>/dev/null || echo unknown)"
 WORKFLOW_HOOKS="journal stop-gate session-state"
-ALL_HOOKS="context-meter destructive-guard ${WORKFLOW_HOOKS}"
+ALL_HOOKS="context-meter destructive-guard claude-scope-guard ${WORKFLOW_HOOKS}"
 # Hooks this installer used to ship. Every install and uninstall takes a leftover copy out
 # (registrations in every matcher it was registered under, and the script file).
 LEGACY_HOOKS="ops-guard"
 CODEX_HOME_DIR="${CODEX_HOME:-${HOME}/.codex}"
 CODEX_MD="${CODEX_HOME_DIR}/AGENTS.md"
+GEMINI_CONFIG_DIR="${GEMINI_CONFIG_DIR:-${HOME}/.gemini/config}"
+GEMINI_MD="${GEMINI_CONFIG_DIR}/GEMINI.md"
+GEMINI_HOOKS_FILE="${GEMINI_CONFIG_DIR}/hooks.json"
 
 usage() {
   cat <<USAGE
@@ -113,6 +118,10 @@ ContextHarness ${VERSION} installer
                                      CLAUDE_CODE_ENABLE_FUNCTION_HOOKS, CLAUDE_CODE_PLUGIN_DIRS and
                                      CLAUDE_CODE_SUBAGENT_MODEL=sonnet to settings.json (part of --recommended)
   ./install.sh --top-model fable|opus  override strongest-tier auto-detection
+  ./install.sh --orchestrator claude|gemini
+                                     'gemini' installs Gemini Neon orchestrator rules/skills/hooks to
+                                     ${GEMINI_CONFIG_DIR}, puts Claude into worker-only + scope-guard mode,
+                                     and installs mods/gemini-self-compact for T3 Code (default: claude)
   ./install.sh --rollback            restore the state from before the last install
   ./install.sh --uninstall           remove everything this installer added (your own settings are kept)
   ./install.sh --init-inventory      create INTERFACES.md in the current project (use alone)
@@ -122,6 +131,7 @@ USAGE
 
 # --- Parse flags ---------------------------------------------------------------
 TOP_MODEL=""
+ORCHESTRATOR="claude"
 WITH_CONTEXT_HOOK=0; REMOVE_CONTEXT_HOOK=0
 WITH_GUARD=0; REMOVE_GUARD=0
 WITH_WORKFLOW=0; REMOVE_WORKFLOW=0
@@ -136,6 +146,10 @@ while [ $# -gt 0 ]; do
     --top-model)
       if [ $# -lt 2 ]; then echo "error: --top-model requires a value (fable or opus)" >&2; exit 1; fi
       TOP_MODEL="$2"; OTHER_FLAGS=1; shift 2 ;;
+    --orchestrator=*) ORCHESTRATOR="${1#--orchestrator=}"; OTHER_FLAGS=1; shift ;;
+    --orchestrator)
+      if [ $# -lt 2 ]; then echo "error: --orchestrator requires a value (claude or gemini)" >&2; exit 1; fi
+      ORCHESTRATOR="$2"; OTHER_FLAGS=1; shift 2 ;;
     --recommended)             WITH_CONTEXT_HOOK=1; WITH_GUARD=1; WITH_WORKFLOW=1; WITH_SELF_COMPACT=1; WITH_GEMINI=1; OTHER_FLAGS=1; shift ;;
     --with-gemini)             WITH_GEMINI=1;   OTHER_FLAGS=1; shift ;;
     --with-context-hook)       WITH_CONTEXT_HOOK=1;   OTHER_FLAGS=1; shift ;;
@@ -220,6 +234,7 @@ hook_events() {
     # The guard has no watchdog of its own; "onFailure": "block" makes a timed-out or
     # crashed guard block the call (Claude Code >= 2.1.295; older builds ignore it).
     destructive-guard) printf 'PreToolUse\tBash|PowerShell\t60\tblock\n' ;;
+    claude-scope-guard) printf 'PreToolUse\tEdit|Write|MultiEdit|NotebookEdit\t30\tblock\n' ;;
     journal)           printf 'PostToolUse\tEdit|Write|MultiEdit|NotebookEdit|Bash|PowerShell\t-\nPostToolUseFailure\tBash|PowerShell\t-\n' ;;
     stop-gate)         printf 'Stop\t-\t300\n' ;;
     session-state)     printf 'SessionStart\t-\t-\n' ;;
@@ -460,10 +475,10 @@ managed_paths() {
   local f d
   for f in "${REPO_DIR}"/agents/*.md; do echo "agents/$(basename "$f")"; done
   for d in "${SKILLS_SRC}"/*/; do [ -d "$d" ] && echo "skills/$(basename "$d")"; done
-  for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib; do echo "hooks/${f}.sh"; done
+  for f in ${ALL_HOOKS} ${LEGACY_HOOKS} harness-lib agy-adapter; do echo "hooks/${f}.sh"; done
   for d in "${MODS_SRC}"/*/; do [ -d "$d" ] && echo "mods/$(basename "$d")"; done
   echo "scripts/codex-refresh.sh"; echo "scripts/harness"; echo "scripts/harness-lib.sh"
-  echo "harness/VERSION"; echo "harness/reload-epoch"; echo "harness/codex-tiers"; echo "harness/gemini-model"; echo "harness/gemini-deny"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"
+  echo "harness/VERSION"; echo "harness/reload-epoch"; echo "harness/codex-tiers"; echo "harness/gemini-model"; echo "harness/gemini-deny"; echo "harness/nl-added.claude"; echo "harness/nl-added.codex"; echo "harness/nl-added.gemini"
   echo "CLAUDE.md"; echo "settings.json"
 }
 snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
@@ -484,6 +499,10 @@ snapshot() {   # tar of the managed paths that currently exist; keeps the last 5
   # Codex rules file, only when this run may change it: its exact bytes, or a note that it did not exist.
   if [ "${CODEX_MANAGED:-0}" -eq 1 ]; then
     if [ -f "${CODEX_MD}" ]; then cp "${CODEX_MD}" "${dir}/codex-AGENTS.md"; else : > "${dir}/codex-absent"; fi
+  fi
+  if [ "${GEMINI_MANAGED:-0}" -eq 1 ]; then
+    if [ -f "${GEMINI_MD}" ]; then cp "${GEMINI_MD}" "${dir}/gemini-GEMINI.md"; else : > "${dir}/gemini-md-absent"; fi
+    if [ -f "${GEMINI_HOOKS_FILE}" ]; then cp "${GEMINI_HOOKS_FILE}" "${dir}/gemini-hooks.json"; else : > "${dir}/gemini-hooks-absent"; fi
   fi
   # Keep the newest five. awk, not `head -n -5`: BSD head (macOS) rejects negative counts.
   # shellcheck disable=SC2012
@@ -524,14 +543,34 @@ if [ "${UNINSTALL}" -eq 1 ] || [ "${ROLLBACK}" -eq 1 ]; then
       strip_block "${CODEX_MD}" "${NL_CODEX}"
       if [ ! -s "${CODEX_MD}" ]; then rm -f "${CODEX_MD:?}"; echo "removed ${CODEX_MD} (it did not exist before)"; fi
     fi
+    if [ -f "${latest}gemini-GEMINI.md" ]; then
+      mkdir -p "$(dirname "${GEMINI_MD}")"; cat "${latest}gemini-GEMINI.md" > "${GEMINI_MD}"; echo "restored ${GEMINI_MD}"
+    elif [ -e "${latest}gemini-md-absent" ] && [ -f "${GEMINI_MD}" ]; then
+      strip_block "${GEMINI_MD}" "${NL_GEMINI}"
+      if [ ! -s "${GEMINI_MD}" ]; then rm -f "${GEMINI_MD:?}"; echo "removed ${GEMINI_MD} (it did not exist before)"; fi
+    fi
+    if [ -f "${latest}gemini-hooks.json" ]; then
+      mkdir -p "$(dirname "${GEMINI_HOOKS_FILE}")"; cat "${latest}gemini-hooks.json" > "${GEMINI_HOOKS_FILE}"; echo "restored ${GEMINI_HOOKS_FILE}"
+    elif [ -e "${latest}gemini-hooks-absent" ] && [ -f "${GEMINI_HOOKS_FILE}" ]; then
+      rm -f "${GEMINI_HOOKS_FILE:?}"; echo "removed ${GEMINI_HOOKS_FILE} (it did not exist before)"
+    fi
     was="$(cat "${latest}from-version" 2>/dev/null)"; [ -n "${was}" ] || was="none (v1 or not installed)"
     case "${latest}" in "${BACKUP_ROOT}"/2*) rm -rf "${latest:?}" ;; esac
     echo "rolled back to the state before the last install (harness version then: ${was})."
     echo "Restart Claude Code for it to take effect."
     exit 0
   fi
-  CODEX_MANAGED=1; snapshot
+  CODEX_MANAGED=1; GEMINI_MANAGED=1; snapshot
   strip_block "${CODEX_MD}" "${NL_CODEX}"
+  strip_block "${GEMINI_MD}" "${NL_GEMINI}"
+  if [ -f "${GEMINI_HOOKS_FILE}" ] && command -v jq >/dev/null 2>&1; then
+    tmp_gh="$(mktemp)"
+    if jq 'del(.["context-harness"])' "${GEMINI_HOOKS_FILE}" > "${tmp_gh}" 2>/dev/null && jq empty "${tmp_gh}" 2>/dev/null; then
+      cat "${tmp_gh}" > "${GEMINI_HOOKS_FILE}"
+      echo "removed context-harness entry from ${GEMINI_HOOKS_FILE}"
+    fi
+    rm -f "${tmp_gh:?}"
+  fi
   remove_managed
   echo "uninstalled. Your own CLAUDE.md content, settings, Codex toggle, trust list and lesson ledger were left in place."
   echo "A backup of what was removed is under ${BACKUP_ROOT} (./install.sh --rollback restores it)."
@@ -540,11 +579,20 @@ fi
 
 # ================================ install =====================================
 
+case "${ORCHESTRATOR}" in
+  claude|gemini) ;;
+  *) echo "error: --orchestrator must be 'claude' or 'gemini', got: '${ORCHESTRATOR}'" >&2; exit 1 ;;
+esac
+
 if [ -n "${TOP_MODEL}" ]; then
   case "${TOP_MODEL}" in
     fable|opus) ;;
     *) echo "error: --top-model must be 'fable' or 'opus', got: '${TOP_MODEL}'" >&2; exit 1 ;;
   esac
+fi
+
+if [ "${ORCHESTRATOR}" = "gemini" ] && [ -z "${TOP_MODEL}" ]; then
+  TOP_MODEL="opus"
 fi
 
 # If no flag was given, ALWAYS auto-probe the tier first; only prompt (TTY) or
@@ -587,6 +635,15 @@ done
 markers_ok "${CLAUDE_MD}" || exit 1
 CODEX_MANAGED="${WITH_CODEX_AGENTS}"
 if [ "${CODEX_MANAGED}" -eq 1 ]; then markers_ok "${CODEX_MD}" || exit 1; fi
+GEMINI_MANAGED=0
+if [ "${ORCHESTRATOR}" = "gemini" ]; then
+  GEMINI_MANAGED=1
+  for f in "${GEMINI_ADDENDUM}" "${CLAUDE_WORKER_FILE}"; do
+    [ -f "${f}" ] && [ -r "${f}" ] && has_any_read_bit "${f}" \
+      || { echo "error: cannot read ${f}" >&2; exit 1; }
+  done
+  markers_ok "${GEMINI_MD}" || exit 1
+fi
 
 # Build each vendor's block from the ONE shared core plus its addendum, wrapped in the
 # markers. Line endings are normalized (Windows checkouts may carry CRLF) so every code
@@ -594,9 +651,14 @@ if [ "${CODEX_MANAGED}" -eq 1 ]; then markers_ok "${CODEX_MD}" || exit 1; fi
 build_block() {   # build_block <addendum> <out>
   { printf '%s\n' "${START_MARKER}"; cat "${RULES_FILE}" "$1"; printf '%s\n' "${END_MARKER}"; } | tr -d '\r' > "$2"
 }
-CLAUDE_BLOCK="$(mktemp)"; CODEX_BLOCK="$(mktemp)"
-trap 'rm -f "${CLAUDE_BLOCK:?}" "${CODEX_BLOCK:?}"' EXIT
-build_block "${CLAUDE_ADDENDUM}" "${CLAUDE_BLOCK}"
+CLAUDE_BLOCK="$(mktemp)"; CODEX_BLOCK="$(mktemp)"; GEMINI_BLOCK="$(mktemp)"
+trap 'rm -f "${CLAUDE_BLOCK:?}" "${CODEX_BLOCK:?}" "${GEMINI_BLOCK:?}"' EXIT
+if [ "${ORCHESTRATOR}" = "gemini" ]; then
+  { printf '%s\n' "${START_MARKER}"; cat "${CLAUDE_WORKER_FILE}"; printf '%s\n' "${END_MARKER}"; } | tr -d '\r' > "${CLAUDE_BLOCK}"
+  build_block "${GEMINI_ADDENDUM}" "${GEMINI_BLOCK}"
+else
+  build_block "${CLAUDE_ADDENDUM}" "${CLAUDE_BLOCK}"
+fi
 build_block "${CODEX_ADDENDUM}" "${CODEX_BLOCK}"
 
 # 0. Snapshot what is about to be replaced, so --rollback can undo this run.
@@ -704,6 +766,92 @@ install_block "${CLAUDE_MD}" "${CLAUDE_BLOCK}" "core rules" "${NL_CLAUDE}"
 # 3. Optional: portable core for Codex CLI sessions.
 if [ "${WITH_CODEX_AGENTS}" -eq 1 ]; then
   install_block "${CODEX_MD}" "${CODEX_BLOCK}" "portable core" "${NL_CODEX}"
+fi
+
+# 4. Gemini Neon orchestrator mode (Antigravity + T3 Code).
+if [ "${ORCHESTRATOR}" = "gemini" ]; then
+  install_block "${GEMINI_MD}" "${GEMINI_BLOCK}" "Gemini Neon orchestrator rules" "${NL_GEMINI}"
+
+  # Copy skills (except gemini-evaluate/gemini-ask, since Neon is Gemini) to ~/.gemini/config/skills/
+  GEMINI_SKILLS_DIR="${GEMINI_CONFIG_DIR}/skills"
+  mkdir -p "${GEMINI_SKILLS_DIR}"
+  for d in "${SKILLS_SRC}"/*/; do
+    [ -d "$d" ] || continue
+    name="$(basename "$d")"
+    case "${name}" in gemini-evaluate|gemini-ask) continue ;; esac
+    mkdir -p "${GEMINI_SKILLS_DIR}/${name}"
+    cp -R "$d". "${GEMINI_SKILLS_DIR}/${name}/"
+    echo "installed Gemini skill: ${GEMINI_SKILLS_DIR}/${name}"
+  done
+
+  # Ensure all hook scripts + agy-adapter.sh are present in HOOKS_DIR
+  mkdir -p "${HOOKS_DIR}"
+  for h in ${ALL_HOOKS} harness-lib agy-adapter; do
+    if [ -f "${HOOKS_SRC}/${h}.sh" ]; then
+      cp "${HOOKS_SRC}/${h}.sh" "${HOOKS_DIR}/${h}.sh"; chmod +x "${HOOKS_DIR}/${h}.sh"
+    fi
+  done
+
+  # Claude worker posture: keep ONLY destructive-guard + claude-scope-guard; remove orchestrator hooks
+  for h in context-meter ${WORKFLOW_HOOKS}; do unregister_hook "${h}" || true; done
+  install_hook destructive-guard
+  install_hook claude-scope-guard
+
+  # Register Antigravity hooks in ~/.gemini/config/hooks.json (idempotent merge, preserves user hooks)
+  ADAPTER_PATH="${HOOKS_DIR}/agy-adapter.sh"
+  if command -v cygpath >/dev/null 2>&1; then ADAPTER_PATH="$(cygpath -m "${ADAPTER_PATH}")"; fi
+  if command -v jq >/dev/null 2>&1; then
+    mkdir -p "${GEMINI_CONFIG_DIR}"
+    [ -s "${GEMINI_HOOKS_FILE}" ] || printf '{}\n' > "${GEMINI_HOOKS_FILE}"
+    tmp_gh="$(mktemp)"
+    if jq --arg a "${ADAPTER_PATH}" '
+      .["context-harness"] = {
+        enabled: true,
+        SessionStart: [
+          { type: "command", command: ("bash \"" + $a + "\" session-state"), timeout: 15 }
+        ],
+        PreToolUse: [
+          { matcher: "run_command|mcp_t3-code_delegate_task", hooks: [
+            { type: "command", command: ("bash \"" + $a + "\" pre-tool"), timeout: 30 }
+          ]}
+        ],
+        PostToolUse: [
+          { matcher: "run_command|edit_file|write_file", hooks: [
+            { type: "command", command: ("bash \"" + $a + "\" post-tool"), timeout: 15 }
+          ]}
+        ],
+        PreInvocation: [
+          { type: "command", command: ("bash \"" + $a + "\" context-meter"), timeout: 10 }
+        ],
+        Stop: [
+          { type: "command", command: ("bash \"" + $a + "\" stop-gate"), timeout: 180 }
+        ]
+      }
+    ' "${GEMINI_HOOKS_FILE}" > "${tmp_gh}" 2>/dev/null && jq empty "${tmp_gh}" 2>/dev/null; then
+      cat "${tmp_gh}" > "${GEMINI_HOOKS_FILE}"
+      echo "registered Antigravity hooks in ${GEMINI_HOOKS_FILE}"
+    else
+      echo "warning: could not update ${GEMINI_HOOKS_FILE}; left untouched" >&2
+    fi
+    rm -f "${tmp_gh:?}"
+  else
+    echo "warning: jq not found — skipping ${GEMINI_HOOKS_FILE} registration" >&2
+  fi
+
+  COMPACT_SRV="${MODS_DIR}/gemini-self-compact/server.mjs"
+  if command -v cygpath >/dev/null 2>&1; then COMPACT_SRV="$(cygpath -m "${COMPACT_SRV}")"; fi
+  cat <<GEMINI_DONE
+
+Done (ContextHarness ${VERSION} — Gemini Neon Orchestrator mode for T3 Code).
+  - Orchestrator rules:  ${GEMINI_MD}
+  - Orchestrator hooks:  ${GEMINI_HOOKS_FILE}
+  - Claude worker rules: ${CLAUDE_MD} (worker-only + destructive-guard + claude-scope-guard)
+  - Self-compact MCP:    ${COMPACT_SRV}
+    Register once in T3 Code (via t3_mcp_server_update):
+      name: "gemini-self-compact", command: "node", args: ["${COMPACT_SRV}"]
+  - Undo this install:   ./install.sh --rollback
+GEMINI_DONE
+  exit 0
 fi
 
 ORCH_MODEL="${TOP_FABLE_PIN}"; [ "${TOP_MODEL}" = "opus" ] && ORCH_MODEL="opus"

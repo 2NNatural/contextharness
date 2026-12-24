@@ -275,6 +275,7 @@ if [ "${status}" = "trusted" ]; then
   ( cd "${root}" && h_run_bounded "${VERIFY_TIMEOUT}" bash .claude/harness/verify.sh ) >"${out_file}" 2>&1 </dev/null
   rc=$?
   if [ "${rc}" -eq 0 ]; then
+    rm -f "${H_STATE}/last-fail-sig" "${H_STATE}/last-fail-count" 2>/dev/null || true
     # Record the PRE-run fingerprint: anything written while the recipe ran is
     # not certified by it, and makes the next stop run the recipe again.
     post="$(fingerprint)"
@@ -286,6 +287,17 @@ if [ "${status}" = "trusted" ]; then
   fi
   why="exit code ${rc}"; [ "${rc}" -eq 124 ] && why="timed out after ${VERIFY_TIMEOUT}s (not a pass)"
   sg_now; printf 'FAILED at %s (%s)\n' "${SG_NOW}" "${why}" >"${H_STATE}/verify.last"
+  # Same-error churn breaker: if the exact same verify.sh failure repeats twice in a row
+  # (even across separate user prompts), stop blocking and surface the blocker to the operator.
+  fail_sig="$(printf '%s\n%s' "${why}" "$(tail -n 20 "${out_file}" 2>/dev/null)" | h_hash)"
+  sg_rd "${H_STATE}/last-fail-sig"; prev_sig="${SG_RD}"
+  sg_rd "${H_STATE}/last-fail-count"; prev_cnt="${SG_RD}"; case "${prev_cnt}" in ''|*[!0-9]*) prev_cnt=0 ;; esac
+  if [ "${fail_sig}" = "${prev_sig}" ]; then fail_cnt=$((prev_cnt + 1)); else fail_cnt=1; fi
+  printf '%s' "${fail_sig}" >"${H_STATE}/last-fail-sig"
+  printf '%s' "${fail_cnt}" >"${H_STATE}/last-fail-count"
+  if [ "${fail_cnt}" -ge 2 ]; then
+    release "the project verify recipe failed with the exact same error ${fail_cnt} times in a row (${why}); stopping retry churn so the operator can inspect it."
+  fi
   [ "${blocks}" -ge "${MAX_BLOCKS}" ] && release "the project verify recipe still fails (${why}) after ${blocks} fix attempts."
   block "[harness stop-gate] The project's verification recipe FAILED (${why}), so this is not done.
 
@@ -309,6 +321,10 @@ if [ "${ran:-0}" -gt 0 ]; then
 fi
 note=""
 [ "${status}" = "untrusted" ] && note=" (A verify recipe exists but has not been trusted, so it was not run.)"
+if [ "${status}" = "none" ] && [ ! -e "${H_STATE}/verify-nudge.done" ]; then
+  : >"${H_STATE}/verify-nudge.done"
+  note=" (No trusted .claude/harness/verify.sh exists for this repo yet — consider running /verify once so future checks run automatically.)"
+fi
 # No edit-tool event on a code file: the change came from a shell command that may
 # write files, or from outside this session. Say exactly that rather than "You changed code".
 edits="$(h_jlines <"${J}" | jq -rs --argjson outs "${outs}" "${nj_defs}[.[]|${nj_filter}]|length" 2>/dev/null)"; edits="${edits%$'\r'}"
