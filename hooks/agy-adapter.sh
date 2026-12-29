@@ -243,7 +243,7 @@ case "${MODE}" in
 
     # 2. Passive banded context-meter reading (30/50/70/85% of 1M = 300k/500k/700k/850k)
     denom="${GEMINI_CONTEXT_WINDOW:-1000000}"
-    sdir="${TMPDIR:-/tmp}/agy-context-meter"
+    sdir="${TMPDIR:-/tmp}/agy-context-meter-$(id -u 2>/dev/null || printf '%s' "${USER:-u}")"
     mkdir -p "$sdir" 2>/dev/null || true
     scid="$(printf '%s' "$conv_id" | tr -c 'A-Za-z0-9._-' '_')"
     if [ -n "$used" ] && [ "$denom" -gt 0 ] 2>/dev/null; then
