@@ -811,7 +811,7 @@ if [ "${ORCHESTRATOR}" = "gemini" ]; then
           { type: "command", command: ("bash \"" + $a + "\" session-state"), timeout: 15 }
         ],
         PreToolUse: [
-          { matcher: "run_command|mcp_t3-code_delegate_task", hooks: [
+          { matcher: "run_command|mcp_t3-code_delegate_task|invoke_subagent", hooks: [
             { type: "command", command: ("bash \"" + $a + "\" pre-tool"), timeout: 30 }
           ]}
         ],

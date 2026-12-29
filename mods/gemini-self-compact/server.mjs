@@ -107,7 +107,12 @@ export function inspectTranscript(transcriptPath) {
       }
       // Antigravity transcript or Claude transcript formats
       const role = obj.role || obj.type || obj.stepType || "";
-      if (role === "assistant" || role === "model" || role === "CORTEX_STEP_TYPE_PLANNER_RESPONSE") {
+      if (
+        role === "assistant" ||
+        role === "model" ||
+        role === "PLANNER_RESPONSE" ||
+        role === "CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+      ) {
         assistantTurns += 1;
       }
       const u =
@@ -122,8 +127,19 @@ export function inspectTranscript(transcriptPath) {
           Number(u.totalTokens ?? u.total_tokens ?? 0) ||
           Number(u.input_tokens ?? u.inputTokens ?? u.promptTokenCount ?? 0) +
             Number(u.cache_creation_input_tokens ?? u.cacheCreationInputTokens ?? 0) +
-            Number(u.cache_read_input_tokens ?? u.cacheReadInputTokens ?? u.cachedContentTokenCount ?? 0) +
+            Number(u.cache_read_input_tokens ?? u.cacheReadInputTokens ?? u.cache_read_tokens ?? u.cachedContentTokenCount ?? 0) +
             Number(u.output_tokens ?? u.outputTokens ?? u.candidatesTokenCount ?? 0);
+        if (total > 0) tokens = total;
+      } else if (
+        Number(obj.input_tokens ?? 0) > 0 ||
+        Number(obj.cache_read_tokens ?? 0) > 0 ||
+        Number(obj.output_tokens ?? 0) > 0
+      ) {
+        const total =
+          Number(obj.input_tokens ?? 0) +
+          Number(obj.cache_read_tokens ?? 0) +
+          Number(obj.cache_creation_tokens ?? 0) +
+          Number(obj.output_tokens ?? 0);
         if (total > 0) tokens = total;
       }
     }

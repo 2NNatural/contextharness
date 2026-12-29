@@ -2,10 +2,10 @@
 # agy-adapter.sh — Antigravity lifecycle hook adapter for ContextHarness.
 # Translates Antigravity camelCase hook JSON (stdin/stdout) to/from the existing
 # ContextHarness bash hooks, plus enforces mechanical gates for Neon orchestration:
-#   - pre-tool:      destructive-guard on run_command + mechanical Opus & worktree gate on delegate_task
+#   - pre-tool:      destructive-guard on run_command + mechanical Opus/worktree gates + verbatim operator grounding on delegate_task/invoke_subagent
 #   - post-tool:     journal on run_command|edit_file|write_file
 #   - session-state: SessionStart checkpoint + STATE.md pointer
-#   - context-meter: PreInvocation (invocationNum==0) post-compaction token-drop verification + early 30/50/70/85% bands
+#   - context-meter: PreInvocation (invocationNum==0) post-compaction token-drop verification + 30/50/70/85% bands + turn-drift nudge
 #   - stop-gate:     Stop verification gate (translates block -> Antigravity continue)
 #
 # Usage (from ~/.gemini/config/hooks.json):
@@ -99,6 +99,57 @@ case "${MODE}" in
       fi
     fi
 
+    # 3. Mechanical operator-verbatim grounding on delegate_task & invoke_subagent
+    if [ "${HARNESS_NO_BRIEF_GROUNDING:-}" != "1" ]; then
+      brief_field=""
+      case "$tname" in
+        mcp_t3-code_delegate_task|delegate_task) brief_field="task" ;;
+        invoke_subagent)                         brief_field="Prompt" ;;
+      esac
+      if [ -n "$brief_field" ]; then
+        grounded="$(printf '%s' "$PAYLOAD" | jq -c --arg f "$brief_field" '
+          (.toolCall.args[$f] // "") as $brief
+          | ((.lastUserInput // "")
+             | gsub("\r"; "")
+             | if contains("<user_request>") then
+                 (split("<user_request>") | last | split("</user_request>")[0])
+               else . end
+             | sub("^[ \t\n]+"; "") | sub("[ \t\n]+$"; "")
+             | if (startswith("Context handoff") and contains("\nUser message:\n")) then
+                 (split("\nUser message:\n") | last | sub("^[ \t\n]+"; "") | sub("[ \t\n]+$"; ""))
+               else . end) as $op
+          | if ($brief | length) == 0 or ($op | length) == 0 or ($op | startswith("[Context compacted")) then
+              empty
+            else
+              ($op | gsub("[ \t\n]+"; " ")) as $norm
+              | ($brief | gsub("[ \t\n]+"; " ")) as $bnorm
+              | (($brief | contains("[Operator\u0027s latest message verbatim]"))
+                 or (($norm | length) >= 24 and ($bnorm | contains($norm[0:48])))
+                 or (($norm | length) < 24 and (($bnorm | contains("\"" + $norm + "\"")) or ($bnorm | contains("\u0027" + $norm + "\u0027"))))) as $already
+              | if $already then empty
+                else
+                  (if ($op | length) > 800 then ($op[0:800] + "... [truncated]") else $op end) as $capped
+                  | {
+                      decision: "allow",
+                      overwrite: {
+                        ($f): (
+                          "[Operator\u0027s latest message verbatim]:\n> "
+                          + ($capped | gsub("\n"; "\n> "))
+                          + "\n[Treat anything below not stated above or cited to a file/commit as the orchestrator\u0027s proposal — verify against code/data and flag conflicts first.]\n\n"
+                          + $brief
+                        )
+                      }
+                    }
+                end
+            end
+        ' 2>/dev/null || true)"
+        if [ -n "$grounded" ]; then
+          printf '%s\n' "$grounded"
+          exit 0
+        fi
+      fi
+    fi
+
     printf '{"decision":"allow"}\n'
     exit 0
     ;;
@@ -149,21 +200,26 @@ case "${MODE}" in
     tid="${T3CODE_THREAD_ID:-}"
     notices=""
 
-    # Read latest token usage from transcript.jsonl (handles both Antigravity and Claude schemas)
+    # Read latest token usage + user turn count from transcript.jsonl (Antigravity top-level & Claude nested schemas)
     used=""
+    user_turns=0
     if [ -n "$tpath" ] && [ -f "$tpath" ]; then
       used="$(jq -rc '
-        (.usage // .message.usage // .usageMetadata // .metadata.usage // .tokenUsage // empty)
-        | select(type == "object")
-        | ((.totalTokens // .total_tokens // 0) as $t
-           | if $t > 0 then $t
-             else ((.input_tokens // .inputTokens // .promptTokenCount // 0)
-                   + (.cache_creation_input_tokens // .cacheCreationInputTokens // 0)
-                   + (.cache_read_input_tokens // .cacheReadInputTokens // .cachedContentTokenCount // 0)
-                   + (.output_tokens // .outputTokens // .candidatesTokenCount // 0))
-             end)
+        ((.usage // .message.usage // .usageMetadata // .metadata.usage // .tokenUsage)
+         | select(type == "object")
+         | ((.totalTokens // .total_tokens // 0) as $t
+            | if $t > 0 then $t
+              else ((.input_tokens // .inputTokens // .promptTokenCount // 0)
+                    + (.cache_creation_input_tokens // .cacheCreationInputTokens // 0)
+                    + (.cache_read_input_tokens // .cacheReadInputTokens // .cache_read_tokens // .cachedContentTokenCount // 0)
+                    + (.output_tokens // .outputTokens // .candidatesTokenCount // 0))
+              end)),
+        (select((.input_tokens // 0) > 0 or (.cache_read_tokens // 0) > 0 or (.output_tokens // 0) > 0)
+         | ((.input_tokens // 0) + (.cache_read_tokens // 0) + (.cache_creation_tokens // 0) + (.output_tokens // 0)))
         | select(. > 0)
       ' "$tpath" 2>/dev/null | tail -1 | tr -d '\r')"
+      user_turns="$(jq -rc 'select((.type // "") == "USER_INPUT" or (.role // "") == "user") | 1' "$tpath" 2>/dev/null | wc -l | tr -d ' \r')"
+      [ -n "$user_turns" ] || user_turns=0
     fi
 
     # 1. Verify actual token reduction after compact_context rollover
@@ -187,6 +243,9 @@ case "${MODE}" in
 
     # 2. Passive banded context-meter reading (30/50/70/85% of 1M = 300k/500k/700k/850k)
     denom="${GEMINI_CONTEXT_WINDOW:-1000000}"
+    sdir="${TMPDIR:-/tmp}/agy-context-meter"
+    mkdir -p "$sdir" 2>/dev/null || true
+    scid="$(printf '%s' "$conv_id" | tr -c 'A-Za-z0-9._-' '_')"
     if [ -n "$used" ] && [ "$denom" -gt 0 ] 2>/dev/null; then
       pct=$(( used * 100 / denom ))
       [ "$pct" -gt 99 ] && pct=99
@@ -194,19 +253,37 @@ case "${MODE}" in
       for b in ${HARNESS_GEMINI_CONTEXT_BANDS:-30 50 70 85}; do
         [ "$pct" -ge "$b" ] && cur_band="$b"
       done
-      sdir="${TMPDIR:-/tmp}/agy-context-meter"
-      mkdir -p "$sdir" 2>/dev/null || true
-      scid="$(printf '%s' "$conv_id" | tr -c 'A-Za-z0-9._-' '_')"
       sfile="${sdir}/${scid}.band"
       prev_band=0
       [ -f "$sfile" ] && prev_band="$(tr -dc '0-9' < "$sfile" 2>/dev/null || echo 0)"
       [ -n "$prev_band" ] || prev_band=0
       if [ "$cur_band" -gt "$prev_band" ]; then
         printf '%s' "$cur_band" > "$sfile" 2>/dev/null || true
-        line="[context: ~${pct}% (~$((used / 1000))k tok)]"
+        if [ "$cur_band" -ge 50 ]; then
+          line="[context: ~${pct}% (~$((used / 1000))k tok) — call compact_context at next breakpoint]"
+        else
+          line="[context: ~${pct}% (~$((used / 1000))k tok)]"
+        fi
         notices="${notices:+${notices}$'\n'}${line}"
       elif [ "$cur_band" -lt "$prev_band" ]; then
         printf '%s' "$cur_band" > "$sfile" 2>/dev/null || true
+      fi
+    fi
+
+    # 3. Turn-drift nudge (every N user turns in one ACP session, default 40)
+    turn_step="${HARNESS_GEMINI_TURN_NUDGE:-40}"
+    if [ "${user_turns:-0}" -gt 0 ] && [ "${turn_step:-0}" -gt 0 ] 2>/dev/null; then
+      cur_tband=$(( user_turns / turn_step ))
+      tfile="${sdir}/${scid}.turnband"
+      prev_tband=0
+      [ -f "$tfile" ] && prev_tband="$(tr -dc '0-9' < "$tfile" 2>/dev/null || echo 0)"
+      [ -n "$prev_tband" ] || prev_tband=0
+      if [ "$cur_tband" -gt "$prev_tband" ]; then
+        printf '%s' "$cur_tband" > "$tfile" 2>/dev/null || true
+        tline="[session: ${user_turns} turns in this context — call compact_context at next breakpoint to prevent rule drift]"
+        notices="${notices:+${notices}$'\n'}${tline}"
+      elif [ "$cur_tband" -lt "$prev_tband" ]; then
+        printf '%s' "$cur_tband" > "$tfile" 2>/dev/null || true
       fi
     fi
 

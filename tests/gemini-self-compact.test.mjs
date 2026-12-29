@@ -108,5 +108,25 @@ const out4 = runMcp(
 assert.equal(out4[0].result.isError, false);
 assert.match(out4[0].result.content[0].text, /Compaction queued/);
 
+// 5. Real Antigravity top-level PLANNER_RESPONSE transcript schema (input_tokens + cache_read_tokens + output_tokens)
+const agyTranscript = path.join(tmpRoot, "transcript-agy.jsonl");
+fs.writeFileSync(
+  agyTranscript,
+  [
+    JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "hi" }),
+    JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", input_tokens: 20000, cache_read_tokens: 0, output_tokens: 1000 }),
+    JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", input_tokens: 5000, cache_read_tokens: 21000, output_tokens: 500 }),
+  ].join("\n") + "\n",
+);
+const out5 = runMcp(
+  [{ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "compact_context", arguments: { focus: "Antigravity schema test." } } }],
+  { ...baseEnv, T3CODE_THREAD_ID: "thread-test-agy", ANTIGRAVITY_CONVERSATION_ID: "conv-session-C", ANTIGRAVITY_TRANSCRIPT_PATH: agyTranscript },
+  fakeRepo,
+);
+assert.equal(out5[0].result.isError, false, `expected success on Antigravity schema, got: ${out5[0].result.content[0].text}`);
+assert.match(out5[0].result.content[0].text, /27k tokens/);
+const pendingAgy = JSON.parse(fs.readFileSync(path.join(fakeClaude, "harness", "state", "compact-pending-thread-test-agy.json"), "utf8"));
+assert.equal(pendingAgy.preTokens, 26500);
+
 fs.rmSync(tmpRoot, { recursive: true, force: true });
-console.log("PASS: gemini-self-compact MCP tests (4/4)");
+console.log("PASS: gemini-self-compact MCP tests (5/5)");

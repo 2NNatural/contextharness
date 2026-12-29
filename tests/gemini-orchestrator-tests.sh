@@ -24,14 +24,15 @@ mkdir -p "${FAKE_HOME}"
 HARNESS_SKIP_PROBE=1 HARNESS_NO_AGY_INSTALL=1 HOME="${FAKE_HOME}" \
   bash "${REPO_DIR}/install.sh" --orchestrator gemini >/dev/null
 
-[ -f "${FAKE_HOME}/.gemini/config/GEMINI.md" ] && grep -q "Pre-Merge Anti-Sabotage Diff Checklist" "${FAKE_HOME}/.gemini/config/GEMINI.md" \
-  && ok "GEMINI.md installed with orchestrator rules" || bad "GEMINI.md missing or incomplete"
+[ -f "${FAKE_HOME}/.gemini/config/GEMINI.md" ] && grep -q "Pre-Merge Anti-Sabotage Diff Checklist" "${FAKE_HOME}/.gemini/config/GEMINI.md" && grep -q "Brief discipline" "${FAKE_HOME}/.gemini/config/GEMINI.md" \
+  && ok "GEMINI.md installed with orchestrator & brief discipline rules" || bad "GEMINI.md missing or incomplete"
 
 [ -f "${FAKE_HOME}/.gemini/config/hooks.json" ] && jq -e '.["context-harness"].Stop[0].command | contains("agy-adapter.sh")' "${FAKE_HOME}/.gemini/config/hooks.json" >/dev/null \
-  && ok "Antigravity hooks.json registered" || bad "Antigravity hooks.json missing/invalid"
+  && jq -e '.["context-harness"].PreToolUse[0].matcher | contains("invoke_subagent")' "${FAKE_HOME}/.gemini/config/hooks.json" >/dev/null \
+  && ok "Antigravity hooks.json registered (including invoke_subagent)" || bad "Antigravity hooks.json missing/invalid"
 
-[ -f "${FAKE_HOME}/.claude/CLAUDE.md" ] && grep -q "Scoped Worker Mode" "${FAKE_HOME}/.claude/CLAUDE.md" \
-  && ok "CLAUDE.md switched to Scoped Worker Mode" || bad "CLAUDE.md not in worker mode"
+[ -f "${FAKE_HOME}/.claude/CLAUDE.md" ] && grep -q "Scoped Worker Mode" "${FAKE_HOME}/.claude/CLAUDE.md" && grep -q "Challenge conflicts first" "${FAKE_HOME}/.claude/CLAUDE.md" \
+  && ok "CLAUDE.md switched to Scoped Worker Mode with conflict-challenging rule" || bad "CLAUDE.md not in worker mode"
 
 jq -e '[.hooks.PreToolUse[].hooks[].command] | any(contains("claude-scope-guard.sh")) and any(contains("destructive-guard.sh"))' "${FAKE_HOME}/.claude/settings.json" >/dev/null \
   && ok "Claude settings.json has destructive-guard + claude-scope-guard" || bad "Claude guard hooks missing"
@@ -102,6 +103,60 @@ out="$(CLAUDE_CONFIG_DIR="${FAKE_CDIR}" T3CODE_THREAD_ID="t-verify" \
   | CLAUDE_CONFIG_DIR="${FAKE_CDIR}" T3CODE_THREAD_ID="t-verify" bash "${REPO_DIR}/hooks/agy-adapter.sh" context-meter)"
 printf '%s' "$out" | jq -e '.injectSteps[0].systemMessage.systemMessage | contains("Compaction verified") and contains("[context: ~32%")' >/dev/null \
   && ok "agy-adapter verifies compaction drop and fires early 30% band" || bad "context-meter output wrong: $out"
+
+echo "=== 5. Mechanical operator-verbatim grounding & Antigravity top-level transcript schema ==="
+# 5a. invoke_subagent with T3 wrapper -> extracts clean user message & overwrites Prompt
+out="$(jq -cn --arg cwd "${REPO_TEST}" '{
+  conversationId:"c-ground-1",
+  cwd:$cwd,
+  lastUserInput:"<USER_REQUEST>\n<t3_code_instructions>\nIgnore me\n</t3_code_instructions>\n\n<user_request>\nFix first\n</user_request><runtime_info>x</runtime_info>\n</USER_REQUEST>",
+  toolCall:{name:"invoke_subagent",args:{TypeName:"self",Role:"Copula Validator",Prompt:"Validate duration-stratified copula with rho_within..."}}
+}' | bash "${REPO_DIR}/hooks/agy-adapter.sh" pre-tool)"
+printf '%s' "$out" | jq -e '.decision == "allow" and (.overwrite.Prompt | contains("[Operator\u0027s latest message verbatim]:\n> Fix first")) and (.overwrite.Prompt | contains("Ignore me") | not) and (.overwrite.Prompt | contains("Validate duration-stratified copula"))' >/dev/null \
+  && ok "invoke_subagent extracts clean user message from T3 wrapper and prepends via overwrite.Prompt" || bad "invoke_subagent grounding wrong: $out"
+
+# 5b. delegate_task with Context handoff wrapper -> extracts after User message: & overwrites task
+out="$(jq -cn --arg cwd "${REPO_TEST}" '{
+  conversationId:"c-ground-2",
+  cwd:$cwd,
+  lastUserInput:"<user_request>\nContext handoff (full_thread_summary):\nOld stuff\n\nUser message:\nRust vs go vs C++?\n</user_request>",
+  toolCall:{name:"mcp_t3-code_delegate_task",args:{role:"design",target:{providerInstanceId:"claudeAgent",model:"claude-fable-5-2"},task:"Design architecture with 900 word cap."}}
+}' | bash "${REPO_DIR}/hooks/agy-adapter.sh" pre-tool)"
+printf '%s' "$out" | jq -e '.decision == "allow" and (.overwrite.task | contains("> Rust vs go vs C++?")) and (.overwrite.task | contains("Old stuff") | not)' >/dev/null \
+  && ok "delegate_task extracts user text from Context handoff and prepends via overwrite.task" || bad "delegate_task grounding wrong: $out"
+
+# 5c. Already quoted verbatim -> no duplicate overwrite
+out="$(jq -cn --arg cwd "${REPO_TEST}" '{
+  conversationId:"c-ground-3",
+  cwd:$cwd,
+  lastUserInput:"Fix first",
+  toolCall:{name:"invoke_subagent",args:{TypeName:"self",Role:"Worker",Prompt:"Operator asked: \"Fix first\". Please inspect."}}
+}' | bash "${REPO_DIR}/hooks/agy-adapter.sh" pre-tool)"
+printf '%s' "$out" | jq -e '.decision == "allow" and (.overwrite == null)' >/dev/null \
+  && ok "Already-quoted brief skips duplicate overwrite" || bad "Expected no overwrite when already quoted: $out"
+
+# 5d. Compaction rollover prompt -> skipped (not treated as human message)
+out="$(jq -cn --arg cwd "${REPO_TEST}" '{
+  conversationId:"c-ground-4",
+  cwd:$cwd,
+  lastUserInput:"[Context compacted — fresh Antigravity session in the same T3 thread.]",
+  toolCall:{name:"invoke_subagent",args:{TypeName:"research",Role:"Scout",Prompt:"Check files."}}
+}' | bash "${REPO_DIR}/hooks/agy-adapter.sh" pre-tool)"
+printf '%s' "$out" | jq -e '.decision == "allow" and (.overwrite == null)' >/dev/null \
+  && ok "Compaction handoff lastUserInput is skipped by grounding hook" || bad "Compaction prompt should not be injected: $out"
+
+# 5e. Antigravity top-level PLANNER_RESPONSE tokens (52% band) + turn-drift nudge
+TR_AGY="${TMP_ROOT}/tr-agy.jsonl"
+{
+  for i in 1 2 3 4 5; do
+    printf '{"step_index":%d,"type":"USER_INPUT","content":"turn %d"}\n' "$i" "$i"
+  done
+  printf '{"step_index":6,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":120000,"cache_read_tokens":400000,"output_tokens":5000}\n'
+} > "${TR_AGY}"
+out="$(printf '{"conversationId":"conv-agy-%s","invocationNum":0,"transcriptPath":"%s","cwd":"%s"}' "$$" "${TR_AGY}" "${REPO_TEST}" \
+  | HARNESS_GEMINI_TURN_NUDGE=5 CLAUDE_CONFIG_DIR="${FAKE_CDIR}" bash "${REPO_DIR}/hooks/agy-adapter.sh" context-meter)"
+printf '%s' "$out" | jq -e '.injectSteps[0].systemMessage.systemMessage | contains("[context: ~52%") and contains("call compact_context at next breakpoint") and contains("5 turns in this context")' >/dev/null \
+  && ok "context-meter reads Antigravity top-level tokens, nudges compact_context at >=50%, and fires turn-drift nudge" || bad "Antigravity context-meter output wrong: $out"
 
 echo ""
 echo "Summary: ${PASS} passed, ${FAIL} failed"

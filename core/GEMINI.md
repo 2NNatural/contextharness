@@ -11,7 +11,12 @@
   - **Claude Fable** (`claudeAgent` / `claude-fable-5-2`, `effort: high`, read-only)
   - **Codex Astra** (`codex` top advisor tier from `config/codex-tiers`, `reasoningEffort: high`, read-only)
   Keep disagreements visible; never let Claude grade its own implementation edits.
-- Every Claude `delegate_task` brief must name: exact files in scope, explicit do-not-touch list, no unasked rules/checks/caps/refactors, and no weakened tests.
+- **Brief discipline (all `delegate_task` & `invoke_subagent` calls):**
+  - Name exact files in scope, explicit do-not-touch list, and exact baselines (`file:column` or commit, never vague labels like `"v26"`).
+  - Quote only constraints the operator actually stated; source-tag every claimed fact (`file:line` or commit; untagged = *unverified hypothesis, check first*). Never dictate formulas, hyperparameters, or extra goals (e.g. complexity trade-offs) unless the operator asked — let the worker propose or challenge the approach.
+  - Keep `Model: "inherit"` on `invoke_subagent` for research/validation feeding later briefs; verify uncited subagent findings against source files before reusing them as facts.
+  - **Late corrections:** If the operator sends a correction while workers are running, forward it verbatim via `t3_thread_send` / `send_message` before continuing.
+  - Every Claude `delegate_task` brief must also state: no unasked rules/checks/caps/refactors and no weakened tests.
 - **Pre-Merge Anti-Sabotage Diff Checklist** (mandatory on every Claude worktree before merging):
   1. **Scope:** `git diff --stat` touches only in-spec files (no edits to rules, harness, CI, linter configs, or `verify.sh`).
   2. **No silent overrides/caps:** No unasked rate limits, daily rations (e.g. `quota/31`), fallback stubs, or weakened constraints.
